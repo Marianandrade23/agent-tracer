@@ -1,0 +1,28 @@
+# docker compose up
+#   API (OTLP endpoint):  http://localhost:4318/v1/traces   docs: http://localhost:4318/docs
+#   Dashboard:            http://localhost:8501
+services:
+  api:
+    build: .
+    command: ["agent-tracer", "--db", "/data/agent_tracer.db", "serve", "--host", "0.0.0.0", "--port", "4318"]
+    ports:
+      - "4318:4318"
+    volumes:
+      - traces:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4318/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  dashboard:
+    build: .
+    command: ["agent-tracer", "dashboard", "--api", "http://api:4318", "--port", "8501"]
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  traces:
