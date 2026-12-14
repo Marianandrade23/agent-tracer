@@ -65,6 +65,27 @@ def crm_lookup(customer_id): ...
 
 By default it doesn't save prompts or responses, since those can contain personal data. Pass `capture_content=True` if you want them.
 
+## Dashboard and API
+
+![Timeline of one run in the dashboard: nested agent, LLM and tool spans, with a failed search call marked](docs/dashboard-timeline.png)
+
+```bash
+pip install -e ".[server,dashboard]"
+python examples/seed_demo.py --runs 30   # 30 varied simulated runs
+agent-tracer dashboard                   # http://localhost:8501
+```
+
+The dashboard shows cost and duration across runs, a timeline of each run (nested spans, failed calls outlined in red with the error name), cost by agent, and an inspector with the prompt or tool arguments of each span.
+
+There is also an HTTP service that accepts traces in the standard OpenTelemetry format (OTLP), so an agent doesn't need to use this library at all:
+
+```bash
+agent-tracer serve                       # OTLP endpoint: http://localhost:4318/v1/traces
+python examples/send_over_otlp.py        # sends a run with the stock OpenTelemetry exporter
+```
+
+Or run both with Docker: `docker compose up` (API on port 4318, dashboard on 8501). The API docs are at `/docs`.
+
 ## Some choices I made (and why)
 
 - **I used OpenTelemetry instead of my own format.** Spans follow the [OTel GenAI conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.usage.input_tokens`, `invoke_agent`, `execute_tool`, ...). I learned that this means tools like Jaeger or Grafana Tempo can read them without any extra work.
@@ -72,23 +93,29 @@ By default it doesn't save prompts or responses, since those can contain persona
 - **Each call is charged to the closest agent.** With nested agents, a parent agent shouldn't look expensive just because its children made calls.
 - **Tokens are only counted on LLM spans.** Some frameworks also put token totals on agent spans, which would count everything twice.
 - **Tracing shouldn't break the agent.** If `init()` was never called, the helpers fall back to the global OTel provider or just do nothing. Errors get recorded and then re-raised unchanged.
+- **The API speaks OTLP instead of a custom format.** It accepts protobuf and JSON (and gzip), which is what every OpenTelemetry SDK sends. The tests post bytes encoded by the real SDK encoder, and a bad span is reported back as a partial success instead of failing the whole batch.
+- **Spans are ordered as a tree, not only by time.** On Windows the clock is coarse enough that a parent and its first child can start at exactly the same nanosecond, which put children above their parents. Spans are now returned depth-first.
+- **Errors are never shown by color alone.** Failed spans get a red outline and a text label, the chart colors were checked for colorblind readers in light and dark mode, and every chart has a table view.
 
 ## What I learned so far
 
 - How OpenTelemetry spans, context and providers work
 - Why cost tracking is harder than it looks (nesting, double counting, model names)
 - Setting up CI with GitHub Actions on several Python versions
+- How OTLP works on the wire (protobuf vs JSON, hex ids in JSON)
+- Building and testing a Streamlit app and a FastAPI service
 
 ## Known limitations
 
 - Prices are hard-coded, so they can go out of date.
 - The only storage is SQLite.
-- I've only tested it with the example and the unit tests, not with a real production agent yet.
+- The API has no authentication yet, so only run it on your own machine or a trusted network.
+- I've only tested it with the simulated examples and the tests, not with a real production agent yet.
 
 ## Roadmap
 
 - [x] **Phase 1: Tracing core.** OTel spans for agents, LLM calls and tools, token and cost tracking, SQLite storage, per-agent breakdown, CLI.
-- [ ] **Phase 2: Dashboard.** A FastAPI service and a Streamlit dashboard to browse runs.
+- [x] **Phase 2: Dashboard.** A FastAPI service that accepts OTLP, a Streamlit dashboard to browse runs, Docker Compose.
 - [ ] **Phase 3: Evaluation.** LLM-as-judge scores for RAG answers (faithfulness, relevance, context recall).
 - [ ] **Phase 4: Checking the judge.** Compare the judge with answers I label by hand and measure how often they agree (Cohen's kappa).
 - [ ] **Phase 5: CI check.** A GitHub Action that runs evals on each pull request and fails if quality, cost or latency gets worse.
@@ -97,12 +124,12 @@ By default it doesn't save prompts or responses, since those can contain persona
 ## Development
 
 ```bash
-pip install -e ".[dev]"
-pytest
-ruff check . && ruff format --check .
+uv sync --all-extras          # or: pip install -e ".[server,dashboard,otlp,dev]"
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
 ```
 
-CI runs lint, the format check and the tests on Python 3.11, 3.12 and 3.13.
+CI installs the exact versions from `uv.lock`, runs lint, the format check and the tests on Python 3.11, 3.12 and 3.13, then builds the Docker stack and sends a trace through it.
 
 Feedback and issues are very welcome, I'm still learning!
 
