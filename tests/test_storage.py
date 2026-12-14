@@ -2,7 +2,7 @@ import pytest
 
 import agent_tracer
 from agent_tracer import conventions as c
-from agent_tracer.storage import NO_AGENT, TraceStore
+from agent_tracer.storage import NO_AGENT, TraceStore, build_row
 
 
 @pytest.fixture
@@ -139,6 +139,33 @@ def test_find_trace_by_unique_prefix(db):
     assert store.find_trace(second) == second
     assert store.find_trace("") is None  # ambiguous
     assert store.find_trace("zzzz") is None
+
+
+def test_parents_come_before_children_even_with_identical_timestamps(tmp_path):
+    store = TraceStore(tmp_path / "tree.db")
+
+    def row(span_id, parent_id, end_ns):
+        return build_row(
+            span_id=span_id,
+            trace_id="t" * 32,
+            parent_id=parent_id,
+            name=span_id,
+            kind="INTERNAL",
+            service=None,
+            start_ns=1_000,  # same start for every span, like on a coarse clock
+            end_ns=end_ns,
+            status="UNSET",
+            attributes={},
+            events=[],
+        )
+
+    # Inserted children-first, the way OpenTelemetry exports finished spans
+    store.insert_rows(
+        [row("grandchild", "child", 1_000), row("child", "root", 1_000), row("root", None, 1_000)]
+    )
+    store.insert_rows([row("sibling", "root", 1_000)])
+
+    assert [s["span_id"] for s in store.spans("t" * 32)] == ["root", "child", "grandchild", "sibling"]
 
 
 def test_runs_are_newest_first(db):

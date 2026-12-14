@@ -82,7 +82,7 @@ def cmd_show(store: TraceStore, trace_id: str) -> int:
     if full_id is None:
         print(f"No single run matches '{trace_id}'. Use more characters of the run id.", file=sys.stderr)
         return 1
-    run = next(r for r in store.runs(limit=1_000_000) if r["trace_id"] == full_id)
+    run = store.run(full_id)
     spans = store.spans(full_id)
 
     print(f"Run {full_id}  {run['name']}  ({run['service']})")
@@ -132,6 +132,19 @@ def cmd_show(store: TraceStore, trace_id: str) -> int:
     return 0
 
 
+def cmd_serve(db: str, host: str, port: int) -> int:
+    try:
+        import uvicorn
+
+        from agent_tracer.api import create_app
+    except ImportError:
+        print('The API needs extra packages: pip install "agent-tracer[server]"', file=sys.stderr)
+        return 1
+    print(f"agent-tracer API on http://{host}:{port}  (OTLP endpoint: /v1/traces, docs: /docs)")
+    uvicorn.run(create_app(db), host=host, port=port, log_level="warning")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-tracer", description="Inspect runs recorded by agent-tracer."
@@ -142,8 +155,13 @@ def main(argv: list[str] | None = None) -> int:
     runs.add_argument("-n", "--limit", type=int, default=20, help="how many runs to show (default: 20)")
     show = commands.add_parser("show", help="span tree and per-agent cost for one run")
     show.add_argument("run_id", help="run id, or the first characters of it")
+    serve = commands.add_parser("serve", help="start the OTLP ingest + query API")
+    serve.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept remote agents")
+    serve.add_argument("--port", type=int, default=4318, help="default: 4318, the standard OTLP/HTTP port")
     args = parser.parse_args(argv)
 
+    if args.command == "serve":
+        return cmd_serve(args.db, args.host, args.port)
     if not Path(args.db).exists():
         print(
             f"No trace database at {args.db}. Run your agent with agent_tracer.init() first.", file=sys.stderr

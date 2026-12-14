@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -106,8 +107,12 @@ class TraceStore:
             conn.close()
 
     def add(self, spans: Iterable[ReadableSpan]) -> int:
-        """Insert finished spans. Re-inserting a span replaces it."""
-        rows = [_to_row(span) for span in spans]
+        """Insert finished SDK spans. Re-inserting a span replaces it."""
+        return self.insert_rows(_to_row(span) for span in spans)
+
+    def insert_rows(self, rows: Iterable[tuple[Any, ...]]) -> int:
+        """Insert rows made by ``build_row`` (used by the OTLP ingest API)."""
+        rows = list(rows)
         placeholders = ", ".join("?" for _ in _COLUMNS)
         with self._connect() as conn:
             conn.executemany(
@@ -117,6 +122,14 @@ class TraceStore:
 
     def runs(self, limit: int = 100) -> list[dict[str, Any]]:
         """Most recent runs first, with totals for tokens, cost, calls and errors."""
+        return self._summaries("", (limit,))
+
+    def run(self, trace_id: str) -> dict[str, Any] | None:
+        """Totals for one run, or None if it doesn't exist."""
+        found = self._summaries("WHERE trace_id = ?", (trace_id, 1))
+        return found[0] if found else None
+
+    def _summaries(self, where: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
         sql = f"""
             SELECT trace_id,
                    COALESCE(MAX(CASE WHEN parent_id IS NULL THEN name END), MIN(name)) AS name,
@@ -132,12 +145,13 @@ class TraceStore:
                    SUM(CASE WHEN {_COUNTS} THEN cost_usd END) AS cost_usd,
                    SUM({_IS_LLM} AND cost_usd IS NULL) AS unpriced_calls
             FROM spans
+            {where}
             GROUP BY trace_id
             ORDER BY start_ns DESC
             LIMIT ?
         """
         with self._connect() as conn:
-            rows = conn.execute(sql, (limit,)).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [_with_duration(dict(row)) for row in rows]
 
     def find_trace(self, prefix: str) -> str | None:
@@ -152,7 +166,7 @@ class TraceStore:
         """All spans of one run, in start order, with attributes and events decoded."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_ns, end_ns DESC", (trace_id,)
+                "SELECT * FROM spans WHERE trace_id = ? ORDER BY start_ns, rowid", (trace_id,)
             ).fetchall()
         result = []
         for row in rows:
@@ -160,7 +174,7 @@ class TraceStore:
             span["attributes"] = json.loads(span["attributes"])
             span["events"] = json.loads(span["events"])
             result.append(span)
-        return result
+        return _tree_order(result)
 
     def breakdown(self, trace_id: str) -> list[dict[str, Any]]:
         """Per-agent totals for one run, most expensive first.
@@ -249,6 +263,32 @@ def _owning_agent(span: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str
     return NO_AGENT
 
 
+def _tree_order(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Depth-first order: every parent comes before its children, siblings by start time.
+
+    Sorting by timestamp alone isn't enough: on coarse clocks (Windows) a parent and
+    its first child can have exactly the same start time.
+    """
+    ids = {span["span_id"] for span in spans}
+    children: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+    for span in spans:
+        children[span["parent_id"] if span["parent_id"] in ids else None].append(span)
+
+    ordered: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    stack = list(reversed(children[None]))
+    while stack:
+        span = stack.pop()
+        if span["span_id"] in seen:
+            continue
+        seen.add(span["span_id"])
+        ordered.append(span)
+        stack.extend(reversed(children.get(span["span_id"], [])))
+    # Spans in a parent cycle are never reached from a root; keep them rather than drop them.
+    ordered.extend(span for span in spans if span["span_id"] not in seen)
+    return ordered
+
+
 def _with_duration(row: dict[str, Any]) -> dict[str, Any]:
     row["duration_ms"] = (row["end_ns"] - row["start_ns"]) / 1e6
     return row
@@ -262,7 +302,41 @@ def _as_int(value: Any) -> int | None:
 
 
 def _to_row(span: ReadableSpan) -> tuple[Any, ...]:
-    attrs = dict(span.attributes or {})
+    context = span.get_span_context()
+    return build_row(
+        span_id=format(context.span_id, "016x"),
+        trace_id=format(context.trace_id, "032x"),
+        parent_id=format(span.parent.span_id, "016x") if span.parent else None,
+        name=span.name,
+        kind=span.kind.name,
+        service=span.resource.attributes.get("service.name"),
+        start_ns=span.start_time,
+        end_ns=span.end_time or span.start_time,
+        status=span.status.status_code.name,
+        attributes=dict(span.attributes or {}),
+        events=[
+            {"name": e.name, "time_ns": e.timestamp, "attributes": dict(e.attributes or {})}
+            for e in span.events
+        ],
+    )
+
+
+def build_row(
+    *,
+    span_id: str,
+    trace_id: str,
+    parent_id: str | None,
+    name: str,
+    kind: str,
+    service: str | None,
+    start_ns: int,
+    end_ns: int,
+    status: str,
+    attributes: dict[str, Any],
+    events: list[dict[str, Any]],
+) -> tuple[Any, ...]:
+    """Turn one span into a database row, computing cost from the price table."""
+    attrs = attributes
     operation = attrs.get(c.OPERATION)
     model = attrs.get(c.RESPONSE_MODEL) or attrs.get(c.REQUEST_MODEL)
     input_tokens = _as_int(attrs.get(c.INPUT_TOKENS))
@@ -272,21 +346,17 @@ def _to_row(span: ReadableSpan) -> tuple[Any, ...]:
     if cost is None and model and operation != c.OP_AGENT and (input_tokens or output_tokens):
         cost = cost_usd(str(model), input_tokens or 0, output_tokens or 0)
 
-    context = span.get_span_context()
-    events = [
-        {"name": e.name, "time_ns": e.timestamp, "attributes": dict(e.attributes or {})} for e in span.events
-    ]
     return (
-        format(context.span_id, "016x"),
-        format(context.trace_id, "032x"),
-        format(span.parent.span_id, "016x") if span.parent else None,
-        span.name,
-        span.kind.name,
+        span_id,
+        trace_id,
+        parent_id,
+        name,
+        kind,
         operation,
-        span.resource.attributes.get("service.name"),
-        span.start_time,
-        span.end_time or span.start_time,
-        span.status.status_code.name,
+        service,
+        start_ns,
+        end_ns,
+        status,
         attrs.get(c.ERROR_TYPE),
         str(model) if model else None,
         attrs.get(c.AGENT_NAME),
