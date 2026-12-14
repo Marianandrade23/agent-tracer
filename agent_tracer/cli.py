@@ -1,7 +1,7 @@
 """Command line: inspect recorded runs without opening a dashboard.
 
-agentlens runs              # recent runs with tokens, cost and errors
-agentlens show 3f9a1c       # span tree and per-agent cost for one run
+agent-tracer runs              # recent runs with tokens, cost and errors
+agent-tracer show 3f9a1c       # span tree and per-agent cost for one run
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agentlens.storage import TraceStore
+from agent_tracer.storage import TraceStore
 
 
 def _money(value: float | None, unpriced: int = 0) -> str:
@@ -133,8 +133,10 @@ def cmd_show(store: TraceStore, trace_id: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="agentlens", description="Inspect runs recorded by AgentLens.")
-    parser.add_argument("--db", default="agentlens.db", help="SQLite file (default: agentlens.db)")
+    parser = argparse.ArgumentParser(
+        prog="agent-tracer", description="Inspect runs recorded by agent-tracer."
+    )
+    parser.add_argument("--db", default="agent_tracer.db", help="SQLite file (default: agent_tracer.db)")
     commands = parser.add_subparsers(dest="command", required=True)
     runs = commands.add_parser("runs", help="list recent runs")
     runs.add_argument("-n", "--limit", type=int, default=20, help="how many runs to show (default: 20)")
@@ -143,7 +145,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not Path(args.db).exists():
-        print(f"No trace database at {args.db}. Run your agent with agentlens.init() first.", file=sys.stderr)
+        print(
+            f"No trace database at {args.db}. Run your agent with agent_tracer.init() first.", file=sys.stderr
+        )
         return 1
     store = TraceStore(args.db)
     if args.command == "runs":

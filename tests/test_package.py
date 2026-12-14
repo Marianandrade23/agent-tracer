@@ -1,5 +1,5 @@
-import agentlens
+import agent_tracer
 
 
 def test_version_is_set():
-    assert agentlens.__version__
+    assert agent_tracer.__version__

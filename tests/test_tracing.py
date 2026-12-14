@@ -2,8 +2,8 @@ import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
-import agentlens
-from agentlens import conventions as c
+import agent_tracer
+from agent_tracer import conventions as c
 
 
 @pytest.fixture
@@ -11,11 +11,11 @@ def spans():
     exporter = InMemorySpanExporter()
     yield (
         exporter,
-        lambda capture=False: agentlens.init(
+        lambda capture=False: agent_tracer.init(
             None, exporters=[exporter], batch=False, set_global=False, capture_content=capture
         ),
     )
-    agentlens.shutdown()
+    agent_tracer.shutdown()
 
 
 def by_name(exporter):
@@ -25,10 +25,10 @@ def by_name(exporter):
 def test_spans_use_genai_conventions(spans):
     exporter, start = spans
     start()
-    with agentlens.run("qa"), agentlens.agent("researcher", agent_id="r-1"):
-        with agentlens.llm("gpt-4o-mini", provider="openai") as call:
+    with agent_tracer.run("qa"), agent_tracer.agent("researcher", agent_id="r-1"):
+        with agent_tracer.llm("gpt-4o-mini", provider="openai") as call:
             call.usage(120, 30).response_model("gpt-4o-mini-2024-07-18")
-        with agentlens.tool("web_search", call_id="call_1"):
+        with agent_tracer.tool("web_search", call_id="call_1"):
             pass
 
     found = by_name(exporter)
@@ -53,7 +53,7 @@ def test_spans_use_genai_conventions(spans):
 def test_spans_nest_into_one_trace(spans):
     exporter, start = spans
     start()
-    with agentlens.run("qa") as run, agentlens.agent("a"), agentlens.llm("m"):
+    with agent_tracer.run("qa") as run, agent_tracer.agent("a"), agent_tracer.llm("m"):
         pass
 
     found = by_name(exporter)
@@ -68,7 +68,7 @@ def test_spans_nest_into_one_trace(spans):
 def test_errors_are_recorded_and_reraised(spans):
     exporter, start = spans
     start()
-    with pytest.raises(TimeoutError), agentlens.tool("slow_api"):
+    with pytest.raises(TimeoutError), agent_tracer.tool("slow_api"):
         raise TimeoutError("took too long")
 
     span = by_name(exporter)["execute_tool slow_api"]
@@ -80,7 +80,7 @@ def test_errors_are_recorded_and_reraised(spans):
 def test_content_is_not_captured_by_default(spans):
     exporter, start = spans
     start()
-    with agentlens.llm("m") as call:
+    with agent_tracer.llm("m") as call:
         call.input([{"role": "user", "content": "my secret"}]).output("answer")
 
     attrs = by_name(exporter)["chat m"].attributes
@@ -91,9 +91,9 @@ def test_content_is_not_captured_by_default(spans):
 def test_content_is_captured_when_enabled(spans):
     exporter, start = spans
     start(capture=True)
-    with agentlens.llm("m") as call:
+    with agent_tracer.llm("m") as call:
         call.input([{"role": "user", "content": "hi"}]).output("hello")
-    with agentlens.tool("search") as t:
+    with agent_tracer.tool("search") as t:
         t.input({"q": "otel"}).output(["result"])
 
     found = by_name(exporter)
@@ -105,7 +105,7 @@ def test_content_is_captured_when_enabled(spans):
 def test_long_content_is_truncated(spans):
     exporter, start = spans
     start(capture=True)
-    with agentlens.llm("m") as call:
+    with agent_tracer.llm("m") as call:
         call.output("x" * 20_000)
 
     text = by_name(exporter)["chat m"].attributes[c.OUTPUT_MESSAGES]
@@ -117,7 +117,7 @@ def test_helpers_work_as_decorators(spans):
     exporter, start = spans
     start()
 
-    @agentlens.tool("add")
+    @agent_tracer.tool("add")
     def add(a, b):
         return a + b
 
@@ -127,7 +127,7 @@ def test_helpers_work_as_decorators(spans):
 
 
 def test_works_without_init():
-    agentlens.shutdown()
-    with agentlens.agent("a") as handle, agentlens.llm("m") as call:
+    agent_tracer.shutdown()
+    with agent_tracer.agent("a") as handle, agent_tracer.llm("m") as call:
         call.usage(1, 2)
     assert handle.span is not None

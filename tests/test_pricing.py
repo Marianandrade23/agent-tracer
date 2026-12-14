@@ -1,6 +1,6 @@
 import pytest
 
-from agentlens import pricing
+from agent_tracer import pricing
 
 
 @pytest.fixture(autouse=True)

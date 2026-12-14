@@ -1,8 +1,8 @@
-# AgentLens
+# agent-tracer
 
-[![CI](https://github.com/Marianandrade23/agentlens/actions/workflows/ci.yml/badge.svg)](https://github.com/Marianandrade23/agentlens/actions)
+[![CI](https://github.com/Marianandrade23/agent-tracer/actions/workflows/ci.yml/badge.svg)](https://github.com/Marianandrade23/agent-tracer/actions)
 
-AgentLens is a small tracing library for LLM agents that I'm building as a learning project. Right now it records each step of an agent run (agent calls, LLM calls and tool calls), counts tokens and cost, and shows which agent spent what.
+agent-tracer is a small tracing library for LLM agents that I'm building as a learning project. Right now it records each step of an agent run (agent calls, LLM calls and tool calls), counts tokens and cost, and shows which agent spent what.
 
 The long-term goal is to also score answers and catch quality or cost regressions in CI, but that part isn't built yet. See the [roadmap](#roadmap) for where things stand.
 
@@ -43,23 +43,23 @@ planner          1    1      0        510/282  $0.0002       0
 fact_checker     1    1      0        638/126  $0.0002       0
 ```
 
-After a run you can look at it again with `agentlens runs` and `agentlens show <run id>`.
+After a run you can look at it again with `agent-tracer runs` and `agent-tracer show <run id>`.
 
 ## Using it in your own agent
 
 ```python
-import agentlens
+import agent_tracer
 
-agentlens.init("agentlens.db", service_name="support-bot")
+agent_tracer.init("agent_tracer.db", service_name="support-bot")
 
-with agentlens.run("answer-ticket"):
-    with agentlens.agent("researcher"):
-        with agentlens.llm("gpt-4o-mini", provider="openai") as call:
+with agent_tracer.run("answer-ticket"):
+    with agent_tracer.agent("researcher"):
+        with agent_tracer.llm("gpt-4o-mini", provider="openai") as call:
             reply = client.chat.completions.create(model="gpt-4o-mini", messages=messages)
             call.usage(reply.usage.prompt_tokens, reply.usage.completion_tokens)
 
 
-@agentlens.tool("crm_lookup")  # the helpers also work as decorators
+@agent_tracer.tool("crm_lookup")  # the helpers also work as decorators
 def crm_lookup(customer_id): ...
 ```
 

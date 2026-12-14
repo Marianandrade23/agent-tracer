@@ -6,7 +6,7 @@ check your provider's pricing page and use ``register_price()`` to add or overri
 models, including Azure deployment names.
 
 A model that isn't in the table gets a cost of ``None`` and is reported as
-"unpriced". AgentLens never guesses a number.
+"unpriced". agent-tracer never guesses a number.
 """
 
 from __future__ import annotations

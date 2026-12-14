@@ -1,16 +1,16 @@
 """Wrap agents, LLM calls and tools in OpenTelemetry spans.
 
-    import agentlens
+    import agent_tracer
 
-    agentlens.init("agentlens.db")
+    agent_tracer.init("agent_tracer.db")
 
-    with agentlens.run("answer-question"):
-        with agentlens.agent("researcher"):
-            with agentlens.llm("gpt-4o-mini", provider="openai") as call:
+    with agent_tracer.run("answer-question"):
+        with agent_tracer.agent("researcher"):
+            with agent_tracer.llm("gpt-4o-mini", provider="openai") as call:
                 reply = client.chat.completions.create(...)
                 call.usage(reply.usage.prompt_tokens, reply.usage.completion_tokens)
 
-Every helper is also a decorator: ``@agentlens.tool("web_search")``.
+Every helper is also a decorator: ``@agent_tracer.tool("web_search")``.
 
 If ``init()`` was never called, spans go to whatever global OpenTelemetry provider
 is configured (or nowhere), so instrumented code never breaks because of tracing.
@@ -30,10 +30,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
-from agentlens import conventions as c
+from agent_tracer import conventions as c
 
 MAX_CONTENT_CHARS = 16_000
-_TRACER_NAME = "agentlens"
+_TRACER_NAME = "agent_tracer"
 
 
 @dataclass
@@ -47,7 +47,7 @@ _config: _Config | None = None
 
 
 def init(
-    db_path: str | None = "agentlens.db",
+    db_path: str | None = "agent_tracer.db",
     *,
     service_name: str = "agent",
     capture_content: bool = False,
@@ -66,7 +66,7 @@ def init(
         batch: Export in the background (production). False exports each span
             immediately, which is useful in tests and short scripts.
         set_global: Register as the global OpenTelemetry provider, so other
-            instrumentation libraries send their spans to AgentLens too.
+            instrumentation libraries send their spans to agent-tracer too.
     """
     global _config
     shutdown()
@@ -74,7 +74,7 @@ def init(
     processor = BatchSpanProcessor if batch else SimpleSpanProcessor
     all_exporters = list(exporters)
     if db_path is not None:
-        from agentlens.storage import SQLiteSpanExporter
+        from agent_tracer.storage import SQLiteSpanExporter
 
         all_exporters.insert(0, SQLiteSpanExporter(db_path))
     for exporter in all_exporters:
@@ -123,7 +123,7 @@ class SpanHandle:
 
     @property
     def trace_id(self) -> str:
-        """Id of the whole run (32 hex characters), as stored and shown by AgentLens."""
+        """Id of the whole run (32 hex characters), as stored and shown by agent-tracer."""
         return format(self.span.get_span_context().trace_id, "032x")
 
     def set(self, key: str, value: Any) -> SpanHandle:

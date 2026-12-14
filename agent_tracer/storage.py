@@ -18,8 +18,8 @@ from typing import Any
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from agentlens import conventions as c
-from agentlens.pricing import cost_usd
+from agent_tracer import conventions as c
+from agent_tracer.pricing import cost_usd
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ class SQLiteSpanExporter(SpanExporter):
         try:
             self.store.add(spans)
         except sqlite3.Error:
-            logger.exception("AgentLens could not write %d spans to %s", len(spans), self.store.path)
+            logger.exception("agent-tracer could not write %d spans to %s", len(spans), self.store.path)
             return SpanExportResult.FAILURE
         return SpanExportResult.SUCCESS
 

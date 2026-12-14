@@ -1,7 +1,7 @@
 """Attribute names from the OpenTelemetry GenAI semantic conventions.
 
 Using the standard names means any OpenTelemetry backend (Jaeger, Grafana Tempo,
-Honeycomb, ...) can read AgentLens spans, and AgentLens can read spans written by
+Honeycomb, ...) can read agent-tracer spans, and agent-tracer can read spans written by
 other instrumentation libraries that follow the same conventions.
 
 Spec: https://opentelemetry.io/docs/specs/semconv/gen-ai/
@@ -38,6 +38,6 @@ OP_EMBEDDINGS = "embeddings"
 OP_AGENT = "invoke_agent"
 OP_TOOL = "execute_tool"
 
-# AgentLens-specific attributes (not part of the spec, so they get our own namespace)
-RUN_NAME = "agentlens.run.name"
-COST_USD = "agentlens.cost_usd"
+# agent-tracer-specific attributes (not part of the spec, so they get our own namespace)
+RUN_NAME = "agent_tracer.run.name"
+COST_USD = "agent_tracer.cost_usd"

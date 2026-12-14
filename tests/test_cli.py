@@ -1,22 +1,22 @@
 import pytest
 
-import agentlens
-from agentlens.cli import main
+import agent_tracer
+from agent_tracer.cli import main
 
 
 @pytest.fixture
 def db(tmp_path):
     path = tmp_path / "traces.db"
-    agentlens.init(str(path), service_name="cli-test", batch=False, set_global=False)
-    with agentlens.run("support-ticket") as run:
-        with agentlens.agent("triage"), agentlens.llm("gpt-4o-mini") as call:
+    agent_tracer.init(str(path), service_name="cli-test", batch=False, set_global=False)
+    with agent_tracer.run("support-ticket") as run:
+        with agent_tracer.agent("triage"), agent_tracer.llm("gpt-4o-mini") as call:
             call.usage(1_000, 100)
-        with agentlens.agent("resolver"):
-            with pytest.raises(TimeoutError), agentlens.tool("crm_lookup"):
+        with agent_tracer.agent("resolver"):
+            with pytest.raises(TimeoutError), agent_tracer.tool("crm_lookup"):
                 raise TimeoutError
-            with agentlens.llm("custom-model") as call:
+            with agent_tracer.llm("custom-model") as call:
                 call.usage(50, 50)
-    agentlens.shutdown()
+    agent_tracer.shutdown()
     return str(path), run.trace_id
 
 
