@@ -1,8 +1,8 @@
-# agent-tracer
+# Agent-tracer
 
 [![CI](https://github.com/Marianandrade23/agent-tracer/actions/workflows/ci.yml/badge.svg)](https://github.com/Marianandrade23/agent-tracer/actions)
 
-agent-tracer is a small tracing library for LLM agents that I'm building as a learning project. Right now it records each step of an agent run (agent calls, LLM calls and tool calls), counts tokens and cost, and shows which agent spent what.
+Agent-tracer is a small tracing library for LLM agents that I'm building as a learning project. Right now it records each step of an agent run (agent calls, LLM calls and tool calls), counts tokens and cost, and shows which agent spent what.
 
 The long-term goal is to also score answers and catch quality or cost regressions in CI, but that part isn't built yet. See the [roadmap](#roadmap) for where things stand.
 
