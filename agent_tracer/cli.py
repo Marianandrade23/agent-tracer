@@ -7,6 +7,9 @@ agent-tracer show 3f9a1c       # span tree and per-agent cost for one run
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import os
+import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime
@@ -145,6 +148,20 @@ def cmd_serve(db: str, host: str, port: int) -> int:
     return 0
 
 
+def cmd_dashboard(db: str, api: str | None, port: int) -> int:
+    if importlib.util.find_spec("streamlit") is None:
+        print('The dashboard needs extra packages: pip install "agent-tracer[dashboard]"', file=sys.stderr)
+        return 1
+    app = Path(__file__).parent / "dashboard" / "app.py"
+    env = {**os.environ, "AGENT_TRACER_DB": str(Path(db).resolve())}
+    if api:
+        env["AGENT_TRACER_API"] = api
+    print(f"agent-tracer dashboard on http://localhost:{port}")
+    command = [sys.executable, "-m", "streamlit", "run", str(app), "--server.port", str(port)]
+    command += ["--server.headless", "true", "--browser.gatherUsageStats", "false"]
+    return subprocess.call(command, env=env)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-tracer", description="Inspect runs recorded by agent-tracer."
@@ -158,10 +175,17 @@ def main(argv: list[str] | None = None) -> int:
     serve = commands.add_parser("serve", help="start the OTLP ingest + query API")
     serve.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept remote agents")
     serve.add_argument("--port", type=int, default=4318, help="default: 4318, the standard OTLP/HTTP port")
+    dashboard = commands.add_parser("dashboard", help="open the Streamlit dashboard")
+    dashboard.add_argument(
+        "--api", help="read from a running API (e.g. http://localhost:4318) instead of --db"
+    )
+    dashboard.add_argument("--port", type=int, default=8501, help="default: 8501")
     args = parser.parse_args(argv)
 
     if args.command == "serve":
         return cmd_serve(args.db, args.host, args.port)
+    if args.command == "dashboard":
+        return cmd_dashboard(args.db, args.api, args.port)
     if not Path(args.db).exists():
         print(
             f"No trace database at {args.db}. Run your agent with agent_tracer.init() first.", file=sys.stderr
