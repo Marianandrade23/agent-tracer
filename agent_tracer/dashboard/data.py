@@ -56,7 +56,12 @@ class LocalSource:
         run = self.store.run(run_id)
         if run is None:
             return None
-        return {"run": run, "spans": self.store.spans(run_id), "agents": self.store.breakdown(run_id)}
+        return {
+            "run": run,
+            "spans": self.store.spans(run_id),
+            "agents": self.store.breakdown(run_id),
+            "evaluations": self.store.evaluations(run_id),
+        }
 
 
 class ApiSource:

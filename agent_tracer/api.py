@@ -3,7 +3,7 @@
     agent-tracer serve                    # http://127.0.0.1:4318
     POST /v1/traces                       # standard OTLP/HTTP endpoint (protobuf or JSON)
     GET  /api/runs                        # recent runs with totals
-    GET  /api/runs/{run_id}               # one run: totals, spans and cost by agent
+    GET  /api/runs/{run_id}               # one run: totals, spans, cost by agent and scores
 
 Interactive API docs are at /docs.
 """
@@ -81,10 +81,23 @@ class AgentCost(BaseModel):
     errors: int
 
 
+class Evaluation(BaseModel):
+    eval_trace_id: str
+    span_id: str
+    case_id: str | None
+    target_trace_id: str | None
+    metric: str
+    score: float | None
+    label: str | None
+    explanation: str | None
+    claims: list[dict[str, Any]]
+
+
 class RunDetail(BaseModel):
     run: RunSummary
     spans: list[Span]
     agents: list[AgentCost]
+    evaluations: list[Evaluation]
 
 
 def create_app(db_path: str | None = None) -> FastAPI:
@@ -146,6 +159,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
         run = store.run(trace_id) if trace_id else None
         if run is None:
             raise HTTPException(404, f"no single run matches '{run_id}'")
-        return {"run": run, "spans": store.spans(trace_id), "agents": store.breakdown(trace_id)}
+        return {
+            "run": run,
+            "spans": store.spans(trace_id),
+            "agents": store.breakdown(trace_id),
+            "evaluations": store.evaluations(trace_id),
+        }
 
     return app

@@ -156,6 +156,34 @@ class SpanHandle:
             self.span.set_attribute(self._output_key, _to_text(value))
         return self
 
+    def evaluation(
+        self,
+        name: str,
+        *,
+        score: float | None = None,
+        label: str | None = None,
+        explanation: str | None = None,
+        claims: Sequence[Mapping[str, Any]] = (),
+    ) -> SpanHandle:
+        """Record a quality score, from an LLM judge, a person or plain code.
+
+        The explanation and claims quote the answer being scored, so like prompts
+        they are only recorded when content capture is on.
+        """
+        attributes: dict[str, Any] = {c.EVALUATION_NAME: name}
+        if score is not None:
+            attributes[c.EVALUATION_SCORE] = float(score)
+        if label is not None:
+            attributes[c.EVALUATION_LABEL] = label
+        if _capture_content():
+            if explanation:
+                attributes[c.EVALUATION_EXPLANATION] = _to_text(explanation)
+            if claims:
+                # Not truncated: cutting JSON in half would make it unreadable.
+                attributes[c.EVAL_CLAIMS] = json.dumps(list(claims), ensure_ascii=False)
+        self.span.add_event(c.EVALUATION_EVENT, attributes)
+        return self
+
 
 @contextmanager
 def _span(

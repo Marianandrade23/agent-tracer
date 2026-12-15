@@ -231,6 +231,40 @@ class TraceStore:
             rows, key=lambda r: (r["cost_usd"], r["input_tokens"] + r["output_tokens"]), reverse=True
         )
 
+    def evaluations(self, trace_id: str) -> list[dict[str, Any]]:
+        """Scores recorded inside this run, or recorded by a later eval run about it."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT trace_id, span_id, attributes, events FROM spans
+                WHERE events LIKE '%{c.EVALUATION_EVENT}%'
+                  AND (trace_id = :id OR json_extract(attributes, '$."{c.EVAL_TARGET_TRACE}"') = :id)
+                ORDER BY start_ns, rowid
+                """,
+                {"id": trace_id},
+            ).fetchall()
+        found = []
+        for row in rows:
+            span_attrs = json.loads(row["attributes"])
+            for event in json.loads(row["events"]):
+                attrs = event["attributes"]
+                if event["name"] != c.EVALUATION_EVENT or not attrs.get(c.EVALUATION_NAME):
+                    continue
+                found.append(
+                    {
+                        "eval_trace_id": row["trace_id"],
+                        "span_id": row["span_id"],
+                        "case_id": span_attrs.get(c.EVAL_CASE_ID),
+                        "target_trace_id": span_attrs.get(c.EVAL_TARGET_TRACE),
+                        "metric": str(attrs[c.EVALUATION_NAME]),
+                        "score": attrs.get(c.EVALUATION_SCORE),
+                        "label": attrs.get(c.EVALUATION_LABEL),
+                        "explanation": attrs.get(c.EVALUATION_EXPLANATION),
+                        "claims": _claims(attrs.get(c.EVAL_CLAIMS)),
+                    }
+                )
+        return found
+
 
 class SQLiteSpanExporter(SpanExporter):
     """OpenTelemetry exporter that writes spans to a ``TraceStore``."""
@@ -292,6 +326,15 @@ def _tree_order(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _with_duration(row: dict[str, Any]) -> dict[str, Any]:
     row["duration_ms"] = (row["end_ns"] - row["start_ns"]) / 1e6
     return row
+
+
+def _claims(value: Any) -> list[dict[str, Any]]:
+    """Decode the claims of an evaluation. Spans can come from anywhere, so don't trust the JSON."""
+    try:
+        claims = json.loads(value) if value else []
+    except (TypeError, ValueError):
+        return []
+    return [claim for claim in claims if isinstance(claim, dict)] if isinstance(claims, list) else []
 
 
 def _as_int(value: Any) -> int | None:

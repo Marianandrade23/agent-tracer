@@ -31,6 +31,13 @@ TOOL_RESULT = "gen_ai.tool.call.result"
 INPUT_MESSAGES = "gen_ai.input.messages"
 OUTPUT_MESSAGES = "gen_ai.output.messages"
 
+# Evaluation results, recorded as a span event
+EVALUATION_EVENT = "gen_ai.evaluation.result"
+EVALUATION_NAME = "gen_ai.evaluation.name"
+EVALUATION_SCORE = "gen_ai.evaluation.score.value"
+EVALUATION_LABEL = "gen_ai.evaluation.score.label"
+EVALUATION_EXPLANATION = "gen_ai.evaluation.explanation"
+
 # Well-known values of gen_ai.operation.name
 OP_CHAT = "chat"
 OP_TEXT_COMPLETION = "text_completion"
@@ -41,3 +48,6 @@ OP_TOOL = "execute_tool"
 # agent-tracer-specific attributes (not part of the spec, so they get our own namespace)
 RUN_NAME = "agent_tracer.run.name"
 COST_USD = "agent_tracer.cost_usd"
+EVAL_CASE_ID = "agent_tracer.eval.case_id"
+EVAL_TARGET_TRACE = "agent_tracer.eval.target_trace_id"
+EVAL_CLAIMS = "agent_tracer.eval.claims"
