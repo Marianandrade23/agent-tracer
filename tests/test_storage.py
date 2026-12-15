@@ -172,3 +172,10 @@ def test_runs_are_newest_first(db):
     first = multi_agent_run()
     second = multi_agent_run()
     assert [r["trace_id"] for r in TraceStore(db).runs()] == [second, first]
+
+
+def test_run_without_any_operation_counts_zero_tools(db):
+    with agent_tracer.run("empty"):
+        pass
+    [run] = TraceStore(db).runs()
+    assert run["tool_calls"] == 0

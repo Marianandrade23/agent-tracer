@@ -139,7 +139,7 @@ class TraceStore:
                    COUNT(*) AS spans,
                    SUM({_ERROR_ORIGIN}) AS errors,
                    SUM({_IS_LLM}) AS llm_calls,
-                   SUM(operation = '{c.OP_TOOL}') AS tool_calls,
+                   SUM(COALESCE(operation, '') = '{c.OP_TOOL}') AS tool_calls,
                    SUM(CASE WHEN {_COUNTS} THEN COALESCE(input_tokens, 0) ELSE 0 END) AS input_tokens,
                    SUM(CASE WHEN {_COUNTS} THEN COALESCE(output_tokens, 0) ELSE 0 END) AS output_tokens,
                    SUM(CASE WHEN {_COUNTS} THEN cost_usd END) AS cost_usd,
