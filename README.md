@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/Marianandrade23/agent-tracer/actions/workflows/ci.yml/badge.svg)](https://github.com/Marianandrade23/agent-tracer/actions)
 
-Agent-tracer is a small tracing library for LLM agents that I'm building as a learning project. Right now it records each step of an agent run (agent calls, LLM calls and tool calls), counts tokens and cost, and shows which agent spent.
+Agent-tracer is a small tracing library for LLM agents that I'm building as a learning project. Right now it records each step of an agent run (agent calls, LLM calls and tool calls), counts tokens and cost, and shows which agent spent. It can also score RAG answers with an LLM judge.
 
-The long-term goal is to also score answers and catch quality or cost regressions in CI. See the [roadmap](#roadmap) for where things stand.
+The long-term goal is to catch quality or cost regressions in CI. See the [roadmap](#roadmap) for where things stand.
 
 ## Why I'm building this
 
@@ -86,6 +86,28 @@ python examples/send_over_otlp.py        # sends a run with the stock OpenTeleme
 
 Or run both with Docker: `docker compose up` (API on port 4318, dashboard on 8501). The API docs are at `/docs`.
 
+## Scoring RAG answers
+
+`agent-tracer eval` reads a JSONL file (one question, answer and list of retrieved documents per line) and scores each answer with an LLM judge. It works with any OpenAI-compatible endpoint, including a free local model with [Ollama](https://ollama.com):
+
+```bash
+pip install -e ".[eval]"
+agent-tracer eval examples/rag_cases.jsonl --model llama3.2:3b --base-url http://localhost:11434/v1
+
+# or with OpenAI (reads OPENAI_API_KEY)
+agent-tracer eval examples/rag_cases.jsonl --model gpt-4o-mini --output report.json
+```
+
+| Metric | Question it answers |
+| --- | --- |
+| `faithfulness` | How many claims in the answer are supported by the documents? |
+| `answer_relevance` | Does the answer address the question? |
+| `context_recall` | How much of the reference answer did the retriever find? (needs a `reference`) |
+
+The evaluation is saved as a run, so you can see what the judge itself cost. Add `--capture-content` to also store every claim with its verdict, reason and quote, and see them in the dashboard. If a case has the `trace_id` of the run it came from, the scores show up on that run too.
+
+**Don't trust the scores yet.** I tested it with `llama3.2:3b`, and that model is not a good judge: it marked "You can return a laptop within 14 days of delivery" as contradicted while quoting the sentence that says exactly that. I haven't tested a bigger model yet. Measuring how much a judge can be trusted is Phase 4.
+
 ## Some choices I made (and why)
 
 - **I used OpenTelemetry instead of my own format.** Spans follow the [OTel GenAI conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.usage.input_tokens`, `invoke_agent`, `execute_tool`, ...). I learned that this means tools like Jaeger or Grafana Tempo can read them without any extra work.
@@ -95,6 +117,10 @@ Or run both with Docker: `docker compose up` (API on port 4318, dashboard on 850
 - **Tracing shouldn't break the agent.** If `init()` was never called, the helpers fall back to the global OTel provider or just do nothing. Errors get recorded and then re-raised unchanged.
 - **The API speaks OTLP instead of a custom format.** It accepts protobuf and JSON (and gzip), which is what every OpenTelemetry SDK sends. The tests post bytes encoded by the real SDK encoder, and a bad span is reported back as a partial success instead of failing the whole batch.
 - **Spans are ordered as a tree, not only by time.** On Windows the clock is coarse enough that a parent and its first child can start at exactly the same nanosecond, which put children above their parents. Spans are now returned depth-first.
+- **Answers are scored claim by claim.** "Rate this from 1 to 10" gives a number nobody can check. "Is this sentence in the documents, and where?" gives a verdict I can agree or disagree with.
+- **The judge has to show evidence.** Every supported or contradicted claim needs a quote, and plain code checks that the quote is really in the documents. An invented quote is flagged, but it doesn't change the score.
+- **The judge splits the answer before it sees the documents.** Otherwise it could quietly fix a hallucinated claim while copying it.
+- **A failed judgement is an error, not a 0.** Means only use the cases that got a score, the summary says how many didn't, and the command exits with an error code.
 - **Errors are never shown by color alone.** Failed spans get a red outline and a text label, the chart colors were checked for colorblind readers in light and dark mode, and every chart has a table view.
 
 ## What I learned so far
@@ -103,12 +129,15 @@ Or run both with Docker: `docker compose up` (API on port 4318, dashboard on 850
 - Why cost tracking is harder than it looks (nesting, double counting, model names)
 - Setting up CI with GitHub Actions on several Python versions
 - How OTLP works on the wire (protobuf vs JSON, hex ids in JSON)
+- That an LLM judge can return perfectly valid JSON, with a real quote, and still be wrong
 - Building and testing a Streamlit app and a FastAPI service
 
 ## Known limitations
 
 - Prices are hard-coded, so they can go out of date.
 - The only storage is SQLite.
+- The judge has not been compared with human labels yet, so its scores are not reliable.
+- Cases are judged one at a time, and very long documents may not fit in a local model's context window.
 - The API has no authentication yet, so only run it on your own machine or a trusted network.
 - I've only tested it with the simulated examples and the tests, not with a real production agent yet.
 
@@ -116,7 +145,7 @@ Or run both with Docker: `docker compose up` (API on port 4318, dashboard on 850
 
 - [x] **Phase 1: Tracing core.** OTel spans for agents, LLM calls and tools, token and cost tracking, SQLite storage, per-agent breakdown, CLI.
 - [x] **Phase 2: Dashboard.** A FastAPI service that accepts OTLP, a Streamlit dashboard to browse runs, Docker Compose.
-- [ ] **Phase 3: Evaluation.** LLM-as-judge scores for RAG answers (faithfulness, relevance, context recall).
+- [x] **Phase 3: Evaluation.** LLM-as-judge scores for RAG answers (faithfulness, relevance, context recall), with every claim checked separately.
 - [ ] **Phase 4: Checking the judge.** Compare the judge with answers I label by hand and measure how often they agree (Cohen's kappa).
 - [ ] **Phase 5: CI check.** A GitHub Action that runs evals on each pull request and fails if quality, cost or latency gets worse.
 - [ ] **Phase 6: Real demo.** Instrument one of my other projects and send traces to Jaeger/Grafana with Docker Compose.
@@ -124,7 +153,7 @@ Or run both with Docker: `docker compose up` (API on port 4318, dashboard on 850
 ## Development
 
 ```bash
-uv sync --all-extras          # or: pip install -e ".[server,dashboard,otlp,dev]"
+uv sync --all-extras          # or: pip install -e ".[server,dashboard,eval,otlp,dev]"
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
