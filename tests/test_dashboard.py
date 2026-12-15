@@ -9,9 +9,11 @@ from agent_tracer.dashboard import charts
 from agent_tracer.dashboard.data import (
     ApiSource,
     LocalSource,
+    claims_frame,
     content_of,
     kpis,
     runs_frame,
+    scores_frame,
     span_category,
     waterfall_frame,
 )
@@ -136,3 +138,30 @@ def test_dashboard_app_empty_state(tmp_path, monkeypatch):
 
     assert not app.exception
     assert "No runs yet" in app.info[0].value
+
+
+def test_dashboard_shows_scores_and_puts_problem_claims_first(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    path = str(tmp_path / "scores.db")
+    agent_tracer.init(path, batch=False, set_global=False, capture_content=True)
+    with agent_tracer.run("eval") as run, agent_tracer.agent("judge") as judge:
+        claims = [
+            {"text": "fine", "verdict": "supported", "quote": "invented", "quote_found": False},
+            {"text": "wrong", "verdict": "contradicted", "quote": "real", "quote_found": True},
+        ]
+        judge.evaluation("faithfulness", score=0.5, claims=claims)
+        judge.evaluation("context_recall", label="not_applicable")
+    agent_tracer.shutdown()
+
+    evaluations = LocalSource(path).run_detail(run.trace_id)["evaluations"]
+    assert scores_frame(evaluations)["score"].isna().tolist() == [False, True]
+    frame = claims_frame(evaluations)
+    assert frame["claim"].tolist() == ["wrong", "fine"]
+    assert frame["quote_found"].tolist() == ["yes", "NO"]
+
+    monkeypatch.setenv("AGENT_TRACER_DB", path)
+    monkeypatch.delenv("AGENT_TRACER_API", raising=False)
+    app = AppTest.from_file(str(APP), default_timeout=60).run()
+    assert not app.exception
+    assert any("Scores" in m.value for m in app.markdown)

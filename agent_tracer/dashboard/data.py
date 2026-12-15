@@ -162,6 +162,34 @@ def waterfall_frame(spans: list[dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def scores_frame(evaluations: list[dict[str, Any]]) -> pd.DataFrame:
+    """One row per score, in the order they were recorded."""
+    columns = ["case_id", "metric", "score", "label", "explanation"]
+    df = pd.DataFrame(evaluations, columns=columns)
+    df["score"] = pd.to_numeric(df["score"], errors="coerce")
+    return df
+
+
+def claims_frame(evaluations: list[dict[str, Any]]) -> pd.DataFrame:
+    """One row per checked claim, with the judge's evidence. Problems come first."""
+    order = {"contradicted": 0, "not_found": 1, "supported": 2}
+    rows = [
+        {
+            "case_id": evaluation["case_id"],
+            "metric": evaluation["metric"],
+            "claim": claim.get("text"),
+            "verdict": claim.get("verdict"),
+            "reason": claim.get("reason"),
+            "quote": claim.get("quote"),
+            "quote_found": {True: "yes", False: "NO"}.get(claim.get("quote_found"), "-"),
+        }
+        for evaluation in evaluations
+        for claim in evaluation["claims"]
+    ]
+    rows.sort(key=lambda row: order.get(row["verdict"], 1))
+    return pd.DataFrame(rows)
+
+
 def content_of(span: dict[str, Any]) -> dict[str, str]:
     """Prompt/completion or tool arguments/result, when content capture was on."""
     attrs = span.get("attributes") or {}

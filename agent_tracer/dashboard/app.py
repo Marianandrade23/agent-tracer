@@ -18,9 +18,11 @@ from agent_tracer.dashboard.data import (
     ApiSource,
     LocalSource,
     Source,
+    claims_frame,
     content_of,
     kpis,
     runs_frame,
+    scores_frame,
     waterfall_frame,
 )
 
@@ -196,6 +198,43 @@ if agents:
                 "errors": "Errors",
             },
         )
+
+evaluations = detail.get("evaluations") or []
+if evaluations:
+    st.markdown("**Scores**")
+    st.dataframe(
+        scores_frame(evaluations),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "case_id": "Case",
+            "metric": "Metric",
+            "score": st.column_config.ProgressColumn("Score", min_value=0, max_value=1, format="%.2f"),
+            "label": "Label",
+            "explanation": "Explanation",
+        },
+    )
+    claims = claims_frame(evaluations)
+    if claims.empty:
+        st.caption("No claims recorded. Run the evaluation with --capture-content to see them here.")
+    else:
+        with st.expander("Claims the judge checked"):
+            st.dataframe(
+                claims,
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "case_id": "Case",
+                    "metric": "Metric",
+                    "claim": "Claim",
+                    "verdict": "Verdict",
+                    "reason": "Judge's reason",
+                    "quote": "Quote",
+                    "quote_found": st.column_config.TextColumn(
+                        "Quote in documents", help="Checked by code, not by the judge."
+                    ),
+                },
+            )
 
 st.markdown("**Span inspector**")
 labels = [f"{row.label.strip()}  ({row.duration_ms:,.0f} ms)" for row in timeline.itertuples()]
