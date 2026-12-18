@@ -38,5 +38,9 @@ class FakeEndpoint:
         return Judge("gpt-4o-mini", client=client, sleep=self.waits.append, **kwargs)
 
 
-def verdict(number, verdict, quote="", reason="because"):
-    return {"claim_number": number, "reason": reason, "quote": quote, "verdict": verdict}
+def verdict(verdict, quote="", reason="because"):
+    return {"quote": quote, "reason": reason, "verdict": verdict}
+
+
+def relevance(*answered):
+    return {"parts": [{"asked": f"part {i}", "reason": "r", "answered": a} for i, a in enumerate(answered)]}

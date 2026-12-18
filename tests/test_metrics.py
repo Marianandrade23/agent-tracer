@@ -1,5 +1,5 @@
 import pytest
-from judge_stub import FakeEndpoint, verdict
+from judge_stub import FakeEndpoint, relevance, verdict
 from pydantic import ValidationError
 
 from agent_tracer.evals import Case
@@ -16,13 +16,9 @@ def case(**changes):
 def test_faithfulness_is_the_share_of_supported_claims():
     endpoint = FakeEndpoint(
         {"claims": ["It is 330 m tall.", "It opened in 1900.", "It is red."]},
-        {
-            "verdicts": [  # out of order on purpose
-                verdict(2, "contradicted", "opened in 1889"),
-                verdict(1, "supported", "330 metres tall"),
-                verdict(3, "not_found"),
-            ]
-        },
+        verdict("supported", "330 metres tall"),
+        verdict("contradicted", "opened in 1889"),
+        verdict("not_found"),
     )
     result = faithfulness(endpoint.judge(), case())
 
@@ -32,31 +28,29 @@ def test_faithfulness_is_the_share_of_supported_claims():
     assert [c.quote_found for c in result.claims] == [True, True, None]
 
 
+def test_each_claim_is_checked_in_its_own_request():
+    endpoint = FakeEndpoint({"claims": ["first", "second"]}, verdict("not_found"), verdict("not_found"))
+    faithfulness(endpoint.judge(), case())
+    sent = endpoint.body(1)["messages"][1]["content"]
+    assert "first" in sent
+    assert "second" not in sent
+
+
 def test_documents_are_hidden_while_claims_are_extracted():
-    endpoint = FakeEndpoint({"claims": ["x"]}, {"verdicts": [verdict(1, "supported", "1889")]})
+    endpoint = FakeEndpoint({"claims": ["x"]}, verdict("supported", "1889"))
     faithfulness(endpoint.judge(), case())
     assert "330 metres" not in endpoint.body(0)["messages"][1]["content"]
     assert "330 metres" in endpoint.body(1)["messages"][1]["content"]
 
 
-def test_skipped_or_duplicated_claims_are_asked_again():
-    endpoint = FakeEndpoint(
-        {"claims": ["a", "b"]},
-        {"verdicts": [verdict(1, "supported", "1889"), verdict(1, "supported", "1889")]},
-        {"verdicts": [verdict(1, "supported", "1889"), verdict(2, "supported", "1889")]},
-    )
-    assert faithfulness(endpoint.judge(), case()).score == 1
-    assert "got [1, 1]" in endpoint.body(2)["messages"][-1]["content"]
-
-
 def test_verdict_without_evidence_is_asked_again():
     endpoint = FakeEndpoint(
         {"claims": ["a"]},
-        {"verdicts": [verdict(1, "contradicted", " ")]},
-        {"verdicts": [verdict(1, "supported", "1889")]},
+        verdict("contradicted", " "),
+        verdict("supported", "1889"),
     )
     assert faithfulness(endpoint.judge(), case()).score == 1
-    assert "claims [1] need a quote" in endpoint.body(2)["messages"][-1]["content"]
+    assert "needs a quote" in endpoint.body(2)["messages"][-1]["content"]
 
 
 def test_answer_without_claims_is_not_scored():
@@ -71,7 +65,7 @@ def test_no_documents_means_nothing_is_supported():
 
 
 def test_invented_quote_is_flagged():
-    endpoint = FakeEndpoint({"claims": ["a"]}, {"verdicts": [verdict(1, "supported", "opened in 1900")]})
+    endpoint = FakeEndpoint({"claims": ["a"]}, verdict("supported", "opened in 1900"))
     [claim] = faithfulness(endpoint.judge(), case()).claims
     assert claim.quote_found is False
 
@@ -90,10 +84,18 @@ def test_quote_in(quote, found):
     assert quote_in(quote, DOCS) is found
 
 
-@pytest.mark.parametrize(("label", "score"), [("relevant", 1), ("partly_relevant", 0.5), ("not_relevant", 0)])
-def test_relevance(label, score):
-    endpoint = FakeEndpoint({"reason": "r", "verdict": label})
-    assert answer_relevance(endpoint.judge(), case()).score == score
+@pytest.mark.parametrize(
+    ("answered", "label", "score"),
+    [
+        ([True], "relevant", 1),
+        ([True, False], "partly_relevant", 0.5),
+        ([False, False], "not_relevant", 0),
+    ],
+)
+def test_relevance_is_worked_out_from_the_parts(answered, label, score):
+    endpoint = FakeEndpoint({"parts": []}, relevance(*answered))  # an empty list is asked again
+    result = answer_relevance(endpoint.judge(), case())
+    assert (result.label, result.score) == (label, score)
     assert "330 metres" not in endpoint.body(0)["messages"][1]["content"]  # documents aren't its business
 
 
@@ -102,9 +104,7 @@ def test_empty_answer_needs_no_judge():
 
 
 def test_recall_checks_the_reference_not_the_answer():
-    endpoint = FakeEndpoint(
-        {"claims": ["a", "b"]}, {"verdicts": [verdict(1, "supported", "1889"), verdict(2, "not_found")]}
-    )
+    endpoint = FakeEndpoint({"claims": ["a", "b"]}, verdict("supported", "1889"), verdict("not_found"))
     result = context_recall(endpoint.judge(), case(reference="The correct answer."))
     assert result.score == 0.5
     assert "The correct answer." in endpoint.body(0)["messages"][1]["content"]

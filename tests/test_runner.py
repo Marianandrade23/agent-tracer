@@ -3,7 +3,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from judge_stub import FakeEndpoint, verdict
+from judge_stub import FakeEndpoint, relevance, verdict
 
 import agent_tracer
 from agent_tracer import evals
@@ -19,12 +19,8 @@ def make_case(case_id, **changes):
     return Case(**{"id": case_id, "question": "q", "answer": "a", "contexts": ["blue sky"], **changes})
 
 
-def relevance(label):
-    return {"reason": "r", "verdict": label}
-
-
 def test_mean_ignores_failed_and_not_applicable_cases():
-    endpoint = FakeEndpoint(relevance("relevant"), "junk", relevance("partly_relevant"))
+    endpoint = FakeEndpoint(relevance(True), "junk", relevance(True, False))
     cases = [make_case("1"), make_case("2"), make_case("3")]
     report = evaluate(endpoint.judge(attempts=1), cases, ["answer_relevance", "context_recall"])
 
@@ -41,7 +37,7 @@ def test_mean_ignores_failed_and_not_applicable_cases():
 
 def test_results_are_linked_to_the_run_that_was_scored(tmp_path):
     agent_tracer.init(str(tmp_path / "t.db"), batch=False, set_global=False)
-    endpoint = FakeEndpoint({"claims": ["a"]}, {"verdicts": [verdict(1, "supported", "blue sky")]})
+    endpoint = FakeEndpoint({"claims": ["a"]}, verdict("supported", "blue sky"))
     report = evaluate(endpoint.judge(), [make_case("q1", trace_id=TARGET)], ["faithfulness"])
     agent_tracer.shutdown()
 
@@ -96,7 +92,8 @@ def cli_eval(tmp_path, monkeypatch):
 def test_cli_prints_problems_and_writes_the_report(cli_eval, tmp_path, capsys):
     endpoint = FakeEndpoint(
         {"claims": ["sky is red", "sky is blue"]},
-        {"verdicts": [verdict(1, "contradicted", "blue sky"), verdict(2, "supported", "made up")]},
+        verdict("contradicted", "blue sky"),
+        verdict("supported", "made up"),
     )
     output = tmp_path / "report.json"
     code, db = cli_eval(endpoint, "--metrics", "faithfulness", "--output", str(output))

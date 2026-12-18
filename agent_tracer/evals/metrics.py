@@ -62,8 +62,8 @@ class MetricResult:
         return asdict(self)
 
 
-# --- What the judge must reply with. The reason comes before the verdict on purpose:
-# a model writes left to right, so this makes it reason first and decide second.
+# --- What the judge must reply with. The field order matters: a model writes left to
+# right, so it finds the evidence first, compares second and decides last.
 
 
 class _Reply(BaseModel):
@@ -75,19 +75,19 @@ class ClaimList(_Reply):
 
 
 class ClaimVerdict(_Reply):
-    claim_number: int
-    reason: str
     quote: str
+    reason: str
     verdict: Literal["supported", "contradicted", "not_found"]
 
 
-class ClaimVerdicts(_Reply):
-    verdicts: list[ClaimVerdict]
-
-
-class RelevanceVerdict(_Reply):
+class AskedPart(_Reply):
+    asked: str
     reason: str
-    verdict: Literal["relevant", "partly_relevant", "not_relevant"]
+    answered: bool
+
+
+class AskedParts(_Reply):
+    parts: list[AskedPart]
 
 
 _EXTRACT = """Split the text into its factual claims.
@@ -102,36 +102,48 @@ Example question: "Tell me about the Lund museum"
 Example text: "It was founded in 1921 and has 40 rooms. Hope that helps!"
 Example reply: {"claims": ["The Lund museum was founded in 1921.", "The Lund museum has 40 rooms."]}"""
 
-_VERIFY = """Check each numbered claim against the documents. Use only the documents, not your own \
-knowledge: a claim that is true in the real world but missing from the documents is not_found.
-Return one verdict per claim. Fill in the fields in this order:
-- claim_number: the number of the claim.
-- reason: one sentence comparing what the claim says with what the documents say. Do not just name \
-the verdict.
-- quote: the exact words from the documents that decide it. Empty only for not_found.
-- verdict: supported if the documents state the claim or it follows directly from them; contradicted if the \
-documents say something that cannot be true at the same time; not_found if they do neither.
-
-Example documents: ["The museum was founded in 1921. Entry is free on Sundays."]
-Example claims: 1. "The museum was founded in 1921." 2. "The museum was founded in 1950." \
-3. "The museum has a cafe."
-Example reply: {"verdicts": [
-{"claim_number": 1, "reason": "The claim and the documents both give 1921 as the founding year.", \
-"quote": "The museum was founded in 1921.", "verdict": "supported"},
-{"claim_number": 2, "reason": "The claim says 1950 but the documents say 1921.", \
-"quote": "The museum was founded in 1921.", "verdict": "contradicted"},
-{"claim_number": 3, "reason": "The documents never mention a cafe.", "quote": "", "verdict": "not_found"}]}"""
-
-_RELEVANCE = """Decide whether the answer addresses the question. Do not judge whether it is correct.
+_VERIFY = """Check one claim against the documents. Use only the documents, not your own knowledge.
 Fill in the fields in this order:
-- reason: one sentence comparing what was asked with what was answered. Do not just name the verdict.
-- verdict: relevant if it directly answers everything that was asked; partly_relevant if it answers only \
-part of the question, or buries the answer in unrelated information; not_relevant if it does not answer the \
-question. Saying "I don't know" is not_relevant.
+- quote: the sentence from the documents about the same thing as the claim, copied exactly. If there is \
+none, an empty string.
+- reason: one sentence. Say what the claim states, what the quote states, and whether they agree.
+- verdict:
+  supported = the documents say the same thing, possibly in other words, or the claim follows from them.
+  contradicted = the documents give a different value or say the opposite, so both cannot be true.
+  not_found = the documents do not say whether the claim is true.
 
-Example question: "When was the museum founded?" Example answer: "Entry is free on Sundays."
-Example reply: {"reason": "The question asks for a founding date but the answer is about entry prices.", \
-"verdict": "not_relevant"}"""
+When the documents give different rules for different groups, compare with the rule for the group \
+in the claim.
+
+Examples, all for this document: "Entry is free on Sundays. Adults pay 9 dollars on other days; \
+students pay 5."
+Claim "Students pay 5 dollars on a Tuesday."
+{"quote": "Adults pay 9 dollars on other days; students pay 5.", "reason": "The claim says students pay 5 on \
+a weekday and the quote also says students pay 5, so they agree.", "verdict": "supported"}
+Claim "Students pay 9 dollars on a Tuesday."
+{"quote": "Adults pay 9 dollars on other days; students pay 5.", "reason": "The claim says students pay 9 \
+but the quote says students pay 5, so they disagree.", "verdict": "contradicted"}
+Claim "You do not have to pay on Sundays."
+{"quote": "Entry is free on Sundays.", "reason": "Not having to pay means the same as free, so they agree.", \
+"verdict": "supported"}
+Claim "There is a cafe."
+{"quote": "", "reason": "The documents never mention a cafe.", "verdict": "not_found"}"""
+
+_RELEVANCE = """List each separate thing the question asks for, and decide whether the answer gives it.
+Most questions ask for one thing. Never list something that the question does not ask for.
+For each part, fill in the fields in this order:
+- asked: the thing the question asks for.
+- reason: one sentence saying what the answer gives for it.
+- answered: true if the answer gives it, even if you think it is wrong or the answer adds extra details. \
+false if the answer does not mention it, talks about something else, or says it is unknown.
+
+Question "When was the museum founded?" Answer "In 1921, by a local painter."
+{"parts": [{"asked": "founding date", "reason": "The answer gives 1921.", "answered": true}]}
+Question "Who runs the museum and how big is it?" Answer "It is run by the city."
+{"parts": [{"asked": "who runs it", "reason": "The answer says the city.", "answered": true}, \
+{"asked": "size", "reason": "The answer does not give a size.", "answered": false}]}
+Question "When was the museum founded?" Answer "Entry is free on Sundays."
+{"parts": [{"asked": "founding date", "reason": "The answer is about prices.", "answered": false}]}"""
 
 
 def faithfulness(judge: Judge, case: Case) -> MetricResult:
@@ -153,9 +165,18 @@ def answer_relevance(judge: Judge, case: Case) -> MetricResult:
     """Does the answer address the question? Correctness is not considered."""
     if not case.answer.strip():
         return MetricResult("answer_relevance", 0.0, "not_relevant", "The answer is empty.")
-    reply = judge.ask(_RELEVANCE, {"question": case.question, "answer": case.answer}, RelevanceVerdict)
-    score = {"relevant": 1.0, "partly_relevant": 0.5, "not_relevant": 0.0}[reply.verdict]
-    return MetricResult("answer_relevance", score, reply.verdict, reply.reason)
+    reply = judge.ask(
+        _RELEVANCE,
+        {"question": case.question, "answer": case.answer},
+        AskedParts,
+        lambda reply: None if reply.parts else "list at least one part",
+    )
+    # The judge answers small yes/no questions; the label is worked out here.
+    answered = sum(part.answered for part in reply.parts)
+    label = "relevant" if answered == len(reply.parts) else "partly_relevant" if answered else "not_relevant"
+    score = {"relevant": 1.0, "partly_relevant": 0.5, "not_relevant": 0.0}[label]
+    explanation = " ".join(f"{part.asked}: {part.reason}" for part in reply.parts)
+    return MetricResult("answer_relevance", score, label, explanation)
 
 
 def context_recall(judge: Judge, case: Case) -> MetricResult:
@@ -189,45 +210,32 @@ def _check_claims(judge: Judge, question: str, text: str, contexts: list[str]) -
     # so it can't quietly "fix" a hallucinated claim.
     listed = judge.ask(_EXTRACT, {"question": question, "text": text}, ClaimList)
     claims = [claim.strip() for claim in listed.claims if claim.strip()]
-    if not claims:
-        return ()
+    return verify_claims(judge, claims, contexts) if claims else ()
+
+
+def verify_claims(judge: Judge, claims: list[str], contexts: list[str]) -> tuple[Claim, ...]:
+    """One verdict per claim, in the same order."""
     if not any(context.strip() for context in contexts):
         return tuple(Claim(claim, "not_found", "No documents were retrieved.") for claim in claims)
 
-    expected = list(range(1, len(claims) + 1))
+    # One request per claim. It costs more calls, but with several claims in one request a
+    # small model mixes them up.
+    return tuple(_verify_claim(judge, claim, contexts) for claim in claims)
 
-    def problem(reply: ClaimVerdicts) -> str | None:
-        got = sorted(v.claim_number for v in reply.verdicts)
-        if got != expected:
-            return f"expected one verdict for each of claims {expected}, got {got}"
-        unquoted = [
-            v.claim_number for v in reply.verdicts if v.verdict != "not_found" and not _words(v.quote)
-        ]
-        if unquoted:
-            return f"claims {unquoted} need a quote from the documents, or the verdict not_found"
+
+def _verify_claim(judge: Judge, claim: str, contexts: list[str]) -> Claim:
+    def problem(reply: ClaimVerdict) -> str | None:
+        if reply.verdict != "not_found" and not _words(reply.quote):
+            return f"{reply.verdict} needs a quote from the documents; without one the verdict is not_found"
         return None
 
-    reply = judge.ask(
-        _VERIFY,
-        {
-            "documents": contexts,
-            "claims": [
-                {"claim_number": n, "claim": claim} for n, claim in zip(expected, claims, strict=True)
-            ],
-        },
-        ClaimVerdicts,
-        problem,
-    )
-    verdicts = sorted(reply.verdicts, key=lambda v: v.claim_number)
-    return tuple(
-        Claim(
-            text=claim,
-            verdict=v.verdict,
-            reason=v.reason,
-            quote=v.quote,
-            quote_found=quote_in(v.quote, contexts) if _words(v.quote) else None,
-        )
-        for claim, v in zip(claims, verdicts, strict=True)
+    reply = judge.ask(_VERIFY, {"documents": contexts, "claim": claim}, ClaimVerdict, problem)
+    return Claim(
+        text=claim,
+        verdict=reply.verdict,
+        reason=reply.reason,
+        quote=reply.quote,
+        quote_found=quote_in(reply.quote, contexts) if _words(reply.quote) else None,
     )
 
 
