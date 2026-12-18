@@ -1,0 +1,16 @@
+{"split": "dev", "question": "When does the pool open?", "answer": "The pool opens at 6am.", "label": "relevant"}
+{"split": "dev", "question": "What is the price and how long does delivery take?", "answer": "It costs 40 dollars.", "label": "partly_relevant"}
+{"split": "dev", "question": "How do I change my email address?", "answer": "We were founded in 2010 and have offices in three cities.", "label": "not_relevant"}
+{"split": "dev", "question": "Can I bring my dog?", "answer": "Yes, dogs are welcome as long as they are on a leash.", "label": "relevant"}
+{"split": "dev", "question": "Who wrote the report?", "answer": "I don't know who wrote the report.", "label": "not_relevant"}
+{"split": "dev", "question": "Where is the office and what are its hours?", "answer": "The office is at 12 Hill Street.", "label": "partly_relevant"}
+{"split": "test", "question": "How much does a checked bag cost?", "answer": "A checked bag costs 35 euros.", "label": "relevant"}
+{"split": "test", "question": "When do classes start and how long is the course?", "answer": "Classes start on 1 October.", "label": "partly_relevant"}
+{"split": "test", "question": "Is the oven covered if I clean it wrong?", "answer": "The oven comes in black, white and steel.", "label": "not_relevant"}
+{"split": "test", "question": "Can I get a refund?", "answer": "No, we don't offer refunds, but you keep access until the end of the billing period.", "label": "relevant"}
+{"split": "test", "question": "How high is Mount Kessel?", "answer": "The documents don't say how high it is.", "label": "not_relevant"}
+{"split": "test", "question": "Who founded the company, and in what year?", "answer": "It was founded in 2015.", "label": "partly_relevant"}
+{"split": "test", "question": "What is the rate limit on the free tier?", "answer": "The free tier allows 9,000 requests per second.", "label": "relevant"}
+{"split": "test", "question": "Do children pay?", "answer": "Children under 12 enter for free.", "label": "relevant"}
+{"split": "test", "question": "What are the ingredients and the baking time?", "answer": "Bake it for 35 minutes.", "label": "partly_relevant"}
+{"split": "test", "question": "How do I cancel my plan?", "answer": "Our plans are used by thousands of happy customers.", "label": "not_relevant"}
