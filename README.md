@@ -106,7 +106,29 @@ agent-tracer eval examples/rag_cases.jsonl --model gpt-4o-mini --output report.j
 
 The evaluation is saved as a run, so you can see what the judge itself cost. Add `--capture-content` to also store every claim with its verdict, reason and quote, and see them in the dashboard. If a case has the `trace_id` of the run it came from, the scores show up on that run too.
 
-**Don't trust the scores yet.** I tested it with `llama3.2:3b`, and that model is not a good judge: it marked "You can return a laptop within 14 days of delivery" as contradicted while quoting the sentence that says exactly that. I haven't tested a bigger model yet. Measuring how much a judge can be trusted is Phase 4.
+### Can the judge be trusted?
+
+`agent-tracer calibrate` gives the judge examples that already have labels and measures how often it agrees. I use Cohen's kappa and not only accuracy, because a judge that always says "supported" can look accurate just by luck. 1 is perfect agreement and 0 is what chance would give.
+
+```bash
+agent-tracer calibrate benchmarks/judge_labels.jsonl --split test --model qwen2.5:7b --base-url http://localhost:11434/v1
+```
+
+Results on the `test` examples, which were not used to write the prompts (36 claims about 9 documents, and 10 answers):
+
+| Judge | Claims agreed | Claims kappa (95% interval) | Relevance agreed | Relevance kappa (95% interval) |
+| --- | --- | --- | --- | --- |
+| `qwen2.5:7b` | 33/36 | 0.87 (0.75 to 1.00) | 9/10 | 0.85 (0.52 to 1.00) |
+| `llama3.2:3b` | 24/36 | 0.50 (0.27 to 0.70) | 8/10 | 0.69 (0.32 to 1.00) |
+
+Both judges flagged all 20 unsupported claims. The small one also flagged 3 of the 16 good ones (`qwen2.5:7b` flagged 1), and it often mixes up "contradicted" and "not found". The examples are few, short and easy, so expect lower numbers on real documents.
+
+To check a judge for your own use case, label your own examples. The command hides any existing labels, mixes the order and saves after every answer:
+
+```bash
+agent-tracer label benchmarks/judge_labels.jsonl --output my_labels.jsonl
+agent-tracer calibrate my_labels.jsonl --model gpt-4o-mini --min-kappa 0.6   # fails if kappa is lower
+```
 
 ## Some choices I made (and why)
 
@@ -121,6 +143,7 @@ The evaluation is saved as a run, so you can see what the judge itself cost. Add
 - **The judge has to show evidence.** Every supported or contradicted claim needs a quote, and plain code checks that the quote is really in the documents. An invented quote is flagged, but it doesn't change the score.
 - **The judge splits the answer before it sees the documents.** Otherwise it could quietly fix a hallucinated claim while copying it.
 - **A failed judgement is an error, not a 0.** Means only use the cases that got a score, the summary says how many didn't, and the command exits with an error code.
+- **Claims about the same document are not independent.** The interval around kappa is computed by redrawing whole documents, not single claims. Otherwise it would look more certain than it is.
 - **Errors are never shown by color alone.** Failed spans get a red outline and a text label, the chart colors were checked for colorblind readers in light and dark mode, and every chart has a table view.
 
 ## What I learned so far
@@ -130,13 +153,14 @@ The evaluation is saved as a run, so you can see what the judge itself cost. Add
 - Setting up CI with GitHub Actions on several Python versions
 - How OTLP works on the wire (protobuf vs JSON, hex ids in JSON)
 - That an LLM judge can return perfectly valid JSON, with a real quote, and still be wrong
+- Why accuracy alone can make a bad judge look good
 - Building and testing a Streamlit app and a FastAPI service
 
 ## Known limitations
 
 - Prices are hard-coded, so they can go out of date.
 - The only storage is SQLite.
-- The judge has not been compared with human labels yet, so its scores are not reliable.
+- The judge was only checked on a small set of short, simple examples, and I haven't done my own blind labelling of them yet.
 - Cases are judged one at a time, and very long documents may not fit in a local model's context window.
 - The API has no authentication yet, so only run it on your own machine or a trusted network.
 - I've only tested it with the simulated examples and the tests, not with a real production agent yet.
