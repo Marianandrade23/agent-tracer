@@ -3,6 +3,8 @@
 agent-tracer runs              # recent runs with tokens, cost and errors
 agent-tracer show 3f9a1c       # span tree, per-agent cost and scores for one run
 agent-tracer eval cases.jsonl  # score RAG answers with an LLM judge
+agent-tracer label examples.jsonl --output mine.jsonl  # label examples by hand
+agent-tracer calibrate mine.jsonl                      # compare the judge with those labels
 """
 
 from __future__ import annotations
@@ -11,9 +13,11 @@ import argparse
 import importlib.util
 import json
 import os
+import random
 import subprocess
 import sys
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,7 +26,7 @@ import agent_tracer
 from agent_tracer.storage import TraceStore
 
 if TYPE_CHECKING:
-    from agent_tracer.evals import CaseResult
+    from agent_tracer.evals import Agreement, CaseResult, Rating
 
 
 def _money(value: float | None, unpriced: int = 0) -> str:
@@ -216,6 +220,154 @@ def _print_case(case: CaseResult) -> None:
                 print(f'    {metric.metric}: judge quoted text that is not in the documents: "{claim.quote}"')
 
 
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    try:
+        from agent_tracer.evals import Judge, JudgeUnavailable, agreement, calibrate, load_labels
+    except ImportError:
+        print('Calibration needs extra packages: pip install "agent-tracer[eval]"', file=sys.stderr)
+        return 2
+    if args.output and not Path(args.output).resolve().parent.is_dir():
+        print(f"Can't write {args.output}: that folder doesn't exist.", file=sys.stderr)
+        return 2
+    judge = Judge(
+        args.model, base_url=args.base_url, temperature=None if args.no_temperature else 0.0, timeout=300
+    )
+    agent_tracer.init(args.db, service_name="agent-tracer-calibrate")
+    try:
+        lines = load_labels(args.labels, args.split)
+        ratings, trace_id = calibrate(judge, lines, name=Path(args.labels).stem)
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except JudgeUnavailable as exc:
+        print(f"Calibration stopped: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        agent_tracer.shutdown()
+
+    results = {kind: agreement(rated) for kind, rated in ratings.items()}
+    print(f"Judge: {judge.model}")
+    for kind, result in results.items():
+        # Seeing the mistakes on test examples would tempt you to tune the prompts on them.
+        _print_agreement(kind, result, ratings[kind], mistakes=args.split != "test")
+    print(f"\nSaved as run {trace_id[:12]}")
+    if args.output:
+        report = {
+            "judge": judge.model,
+            "split": args.split,
+            "trace_id": trace_id,
+            "agreement": {kind: {**asdict(r), "accuracy": r.accuracy} for kind, r in results.items()},
+        }
+        Path(args.output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"Report written to {args.output}")
+    if args.min_kappa is not None:
+        # An undefined kappa proves nothing, so it doesn't pass.
+        low = [kind for kind, r in results.items() if r.kappa is None or r.kappa < args.min_kappa]
+        if low:
+            print(f"Below --min-kappa {args.min_kappa}: {', '.join(low)}", file=sys.stderr)
+            return 1
+    return 0
+
+
+def _print_agreement(kind: str, result: Agreement, ratings: list[Rating], mistakes: bool) -> None:
+    from agent_tracer.evals.calibration import ERROR, LABELS
+
+    if result.low is not None:
+        interval = f"95% interval {result.low:.2f} to {result.high:.2f}"
+    else:
+        interval = "too few disagreements to estimate an interval"
+    kappa = "undefined" if result.kappa is None else f"{result.kappa:.2f}"
+    print(f"\n{kind}: kappa {kappa} ({interval}), agreed on {result.agreed}/{result.items}")
+    used = {r.got for r in ratings}
+    columns = [*LABELS[kind], *([ERROR] if ERROR in used else [])]
+    rows = [
+        [label, *(str(result.confusion.get(label, {}).get(got, 0)) for got in columns)]
+        for label in LABELS[kind]
+    ]
+    print(_table(["EXPECTED \\ GOT", *columns], rows, right=set(range(1, len(columns) + 1))))
+    if kind == "claims":
+        # The faithfulness score only looks at supported or not, so this is what it depends on.
+        bad = [r for r in ratings if r.expected != "supported"]
+        good = [r for r in ratings if r.expected == "supported"]
+        caught = sum(r.got in ("contradicted", "not_found") for r in bad)
+        alarms = sum(r.got in ("contradicted", "not_found") for r in good)
+        print(f"Unsupported claims caught: {caught}/{len(bad)}. False alarms: {alarms}/{len(good)}.")
+    if mistakes:
+        for r in ratings:
+            if r.expected != r.got:
+                print(f"  - {r.text} [expected {r.expected}, got {r.got}]")
+
+
+def cmd_label(args: argparse.Namespace) -> int:
+    try:
+        from agent_tracer.evals import agreement, load_labels
+        from agent_tracer.evals.calibration import (
+            LABELS,
+            ClaimSet,
+            compare,
+            items,
+            save_labels,
+            without_labels,
+        )
+    except ImportError:
+        print('Labelling needs extra packages: pip install "agent-tracer[eval]"', file=sys.stderr)
+        return 2
+    output = Path(args.output)
+    if output.resolve() == Path(args.examples).resolve():
+        print("--output must be a different file, so the original labels are kept.", file=sys.stderr)
+        return 2
+    try:
+        original = load_labels(args.examples)
+        blank = without_labels(original)
+        mine = load_labels(output) if output.exists() else blank
+        if without_labels(mine) != blank:
+            raise ValueError(f"{output} has different examples than {args.examples}")
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    everything = list(items(mine))
+    todo = [item for item in everything if item.label is None]
+    # Mixed order, so the position in the file gives no hint about the label.
+    random.Random(0).shuffle(todo)
+    print("Existing labels are hidden. Use only the text shown. Type q to stop; progress is saved.")
+    for item in todo:
+        done = sum(other.label is not None for other in everything)
+        print(f"\n[{done + 1}/{len(everything)}]")
+        if isinstance(item.source, ClaimSet):
+            for document in item.source.documents:
+                print(f"  Document: {document}")
+            print(f"  Claim:    {item.text}")
+        else:
+            print(f"  Question: {item.source.question}\n  Answer:   {item.source.answer}")
+        options = LABELS[item.kind]
+        prompt = "  ".join(f"{n}={label}" for n, label in enumerate(options, start=1))
+        choice = ""
+        while choice not in {"q", *(str(n) for n in range(1, len(options) + 1))}:
+            try:
+                choice = input(f"{prompt} > ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                choice = "q"
+        if choice == "q":
+            break
+        item.target.label = options[int(choice) - 1]
+        try:
+            save_labels(output, mine)
+        except OSError as exc:
+            print(f"Can't save {output}: {exc}", file=sys.stderr)
+            return 2
+
+    left = sum(item.label is None for item in everything)
+    if left:
+        print(f"\n{left} left. Run the same command to continue.")
+        return 0
+    print(f"\nAll {len(everything)} labelled in {output}")
+    for kind, rated in compare(original, mine).items():
+        print("\nYour labels against the ones in the examples file:", end="")
+        _print_agreement(kind, agreement(rated), rated, mistakes=True)
+    return 0
+
+
 def cmd_serve(db: str, host: str, port: int) -> int:
     try:
         import uvicorn
@@ -261,12 +413,6 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument(
         "cases", help="JSONL file: id, question, answer, contexts, and optionally reference"
     )
-    evaluate.add_argument("--model", required=True, help="judge model, e.g. gpt-4o-mini or llama3.2:3b")
-    evaluate.add_argument(
-        "--base-url",
-        default="https://api.openai.com/v1",
-        help="OpenAI-compatible endpoint, e.g. http://localhost:11434/v1 for Ollama",
-    )
     evaluate.add_argument("--metrics", help="comma-separated; default: all of them")
     evaluate.add_argument("--output", help="also write the full results to this JSON file")
     evaluate.add_argument(
@@ -274,9 +420,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="store claims, quotes and judge prompts in the database",
     )
-    evaluate.add_argument(
-        "--no-temperature", action="store_true", help="for judge models that reject the temperature setting"
-    )
+    label = commands.add_parser("label", help="label examples by hand, without seeing existing labels")
+    label.add_argument("examples", help="JSONL file of claims with documents, or questions with answers")
+    label.add_argument("--output", required=True, help="where your labels go; unfinished files are continued")
+    calibrate = commands.add_parser("calibrate", help="measure how often the judge agrees with your labels")
+    calibrate.add_argument("labels", help="JSONL file of labelled examples, e.g. from agent-tracer label")
+    calibrate.add_argument("--split", help="only use examples with this split, e.g. dev or test")
+    calibrate.add_argument("--output", help="also write the results to this JSON file")
+    calibrate.add_argument("--min-kappa", type=float, help="fail if any kappa is lower than this")
+    for command in (evaluate, calibrate):
+        command.add_argument("--model", required=True, help="judge model, e.g. gpt-4o-mini or llama3.2:3b")
+        command.add_argument(
+            "--base-url",
+            default="https://api.openai.com/v1",
+            help="OpenAI-compatible endpoint, e.g. http://localhost:11434/v1 for Ollama",
+        )
+        command.add_argument(
+            "--no-temperature",
+            action="store_true",
+            help="for judge models that reject the temperature setting",
+        )
     serve = commands.add_parser("serve", help="start the OTLP ingest + query API")
     serve.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept remote agents")
     serve.add_argument("--port", type=int, default=4318, help="default: 4318, the standard OTLP/HTTP port")
@@ -289,6 +452,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval":
         return cmd_eval(args)
+    if args.command == "label":
+        return cmd_label(args)
+    if args.command == "calibrate":
+        return cmd_calibrate(args)
     if args.command == "serve":
         return cmd_serve(args.db, args.host, args.port)
     if args.command == "dashboard":
