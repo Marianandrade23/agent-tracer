@@ -1,0 +1,125 @@
+name: agent-tracer quality gate
+description: >-
+  Compare an agent-tracer eval report with a baseline, post the result on the pull
+  request, and fail if scores, cost, tokens or latency got worse than the limits allow.
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  report:
+    description: Report from `agent-tracer eval --output` for this change.
+    required: true
+  baseline:
+    description: >-
+      An earlier report to compare with, usually from the main branch. If the file
+      doesn't exist (first run), only judge errors are checked.
+    required: false
+    default: ""
+  max-score-drop:
+    description: How far each metric's mean may drop, on a 0-1 scale.
+    default: "0.05"
+  max-cost-increase:
+    description: Percent the agent's cost may rise.
+    default: "10"
+  max-tokens-increase:
+    description: Percent the agent's tokens per answer may rise.
+    default: "10"
+  max-latency-increase:
+    description: Percent the agent's p95 latency may rise.
+    default: "25"
+  comment:
+    description: Post the result as a pull request comment ("true" or "false").
+    default: "true"
+  github-token:
+    description: Token used to comment. Needs pull-requests write permission.
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: pass, fail, or error (bad input).
+    value: ${{ steps.gate.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install agent-tracer
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/agent-tracer-venv"
+        "$RUNNER_TEMP/agent-tracer-venv/bin/pip" install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+
+    - name: Compare with the baseline
+      id: gate
+      shell: bash
+      # Inputs go through env, never straight into the script, so a value can't run as code.
+      env:
+        REPORT: ${{ inputs.report }}
+        BASELINE: ${{ inputs.baseline }}
+        MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
+        MAX_COST_INCREASE: ${{ inputs.max-cost-increase }}
+        MAX_TOKENS_INCREASE: ${{ inputs.max-tokens-increase }}
+        MAX_LATENCY_INCREASE: ${{ inputs.max-latency-increase }}
+      run: |
+        markdown="$RUNNER_TEMP/agent-tracer-gate.md"
+        args=(
+          "$REPORT" --markdown "$markdown"
+          --max-score-drop "$MAX_SCORE_DROP"
+          --max-cost-increase "$MAX_COST_INCREASE"
+          --max-tokens-increase "$MAX_TOKENS_INCREASE"
+          --max-latency-increase "$MAX_LATENCY_INCREASE"
+        )
+        if [ -n "$BASELINE" ]; then
+          args+=(--baseline "$BASELINE" --allow-missing-baseline)
+        fi
+        set +e
+        "$RUNNER_TEMP/agent-tracer-venv/bin/agent-tracer" gate "${args[@]}"
+        status=$?
+        set -e
+        case "$status" in
+          0) result=pass ;;
+          1) result=fail ;;
+          *) result=error ;;
+        esac
+        echo "result=$result" >> "$GITHUB_OUTPUT"
+        if [ -f "$markdown" ]; then
+          cat "$markdown" >> "$GITHUB_STEP_SUMMARY"
+          echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event_name == 'pull_request' && steps.gate.outputs.markdown != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        MARKDOWN: ${{ steps.gate.outputs.markdown }}
+      run: |
+        # Edit our earlier comment if there is one, so the PR shows one up-to-date result.
+        existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq \
+          '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- agent-tracer-gate -->"))) | .id' \
+          | tail -n 1) || existing=""
+        body=$(jq -n --rawfile body "$MARKDOWN" '{body: $body}')
+        if [ -n "$existing" ]; then
+          request=(--method PATCH "repos/$REPO/issues/comments/$existing")
+        else
+          request=(--method POST "repos/$REPO/issues/$PR/comments")
+        fi
+        if ! echo "$body" | gh api "${request[@]}" --input - > /dev/null; then
+          # Pull requests from forks get a read-only token. The job summary still has the result.
+          echo "::warning::Could not comment on the pull request; the result is in the job summary."
+        fi
+
+    - name: Fail if anything got worse
+      if: steps.gate.outputs.result != 'pass'
+      shell: bash
+      env:
+        RESULT: ${{ steps.gate.outputs.result }}
+      run: |
+        if [ "$RESULT" = fail ]; then
+          echo "::error::agent-tracer quality gate failed. See the table in the job summary."
+        else
+          echo "::error::agent-tracer gate could not run. See the log of the step above."
+        fi
+        exit 1
