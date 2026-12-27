@@ -426,7 +426,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         )
     print(_table(["CHECK", "BASELINE", "NOW", "LIMIT", "RESULT"], rows, right={1, 2}))
     for change in result.case_changes:
-        print("  " + change.replace("`", ""))
+        print("  " + change.replace("\\", "").replace("→", "->"))
     if args.markdown:
         try:
             Path(args.markdown).write_text(markdown, encoding="utf-8")

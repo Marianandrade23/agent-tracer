@@ -248,7 +248,7 @@ def _esc(text: object, limit: int = 80) -> str:
         text = text[: limit - 1] + "…"
     for old, new in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("|", "\\|"), ("`", "'")):
         text = text.replace(old, new)
-    for special in "\\*_[]#!~":
+    for special in "\\*[]#!~":  # "_" inside a word is not emphasis on GitHub
         text = text.replace(special, "\\" + special)
     return text.replace("@", "@\u200b")  # a zero-width space stops the mention
 
@@ -258,7 +258,7 @@ def _fmt(value: float | None) -> str:
         return "-"
     if 0 < abs(value) < 0.1:  # small costs: $0.012 and $0.014 must not both show as 0.01
         return f"{value:.3g}"
-    if float(value).is_integer() and abs(value) >= 1:
+    if float(value).is_integer():
         return f"{value:,.0f}"
     return f"{value:,.2f}"
 
