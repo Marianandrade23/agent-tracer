@@ -410,7 +410,14 @@ def cmd_gate(args: argparse.Namespace) -> int:
     for check in result.checks:
         mark = {"pass": "ok", "fail": "FAIL", "skip": "skip"}[check.status]
         values = [_gate_value(check.baseline), _gate_value(check.current)]
-        rows.append([check.name, *values, check.limit, mark + (f"  {check.note}" if check.note else "")])
+        rows.append(
+            [
+                check.name,
+                *values,
+                check.limit.replace("≤", "<="),
+                mark + (f"  {check.note}" if check.note else ""),
+            ]
+        )
     print(_table(["CHECK", "BASELINE", "NOW", "LIMIT", "RESULT"], rows, right={1, 2}))
     for change in result.case_changes:
         print("  " + change.replace("`", ""))

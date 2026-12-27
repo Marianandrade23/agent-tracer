@@ -1,0 +1,7 @@
+{"id": "laptop-return", "question": "How many days do I have to return a laptop?", "reference": "Laptops can be returned within 14 days of delivery, in their original packaging."}
+{"id": "refund-time", "question": "When will I get my refund?", "reference": "Refunds go back to the original payment method within 5 business days of the return arriving at the warehouse."}
+{"id": "ship-brazil", "question": "Do you ship to Brazil, and how long does it take?", "reference": "Yes. Delivery outside the United States takes 7 to 12 business days."}
+{"id": "cracked-screen", "question": "Does the warranty cover a cracked laptop screen?", "reference": "No. The 1-year warranty does not cover a cracked screen or water damage."}
+{"id": "reset-link", "question": "How long does the password reset link work?", "reference": "The reset link works for 1 hour."}
+{"id": "weekend-support", "question": "Can I talk to support on Saturday?", "reference": "No. Support is open Monday to Friday, 9am to 5pm Eastern Time."}
+{"id": "store-pickup", "question": "Can I pick up my order at a store?", "reference": "The help center does not say anything about picking up orders at a store."}
