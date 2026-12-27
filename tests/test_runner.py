@@ -125,3 +125,36 @@ def test_cli_rejects_bad_input_before_calling_the_judge(cli_eval, capsys):
     err = capsys.readouterr().err
     assert "Unknown metric vibes" in err
     assert "doesn't exist" in err
+
+
+def test_cli_report_includes_the_agent_runs_behind_the_answers(tmp_path, monkeypatch):
+    db = str(tmp_path / "t.db")
+    agent_tracer.init(db, service_name="bot", batch=False, set_global=False)
+    with agent_tracer.run("answer q1") as run, agent_tracer.llm("gpt-4o-mini") as call:
+        call.usage(1_000, 200)
+    agent_tracer.shutdown()
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text(make_case("q1", trace_id=run.trace_id).model_dump_json(), encoding="utf-8")
+    endpoint = FakeEndpoint(relevance(True))
+    monkeypatch.setattr(evals, "Judge", lambda model, **_: endpoint.judge(attempts=1))
+    output = tmp_path / "report.json"
+
+    args = ["--db", db, "eval", str(cases), "--model", "m", "--metrics", "answer_relevance"]
+    assert main([*args, "--output", str(output)]) == 0
+
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["agent"]["runs"] == 1
+    assert report["agent"]["tokens_per_answer"] == 1_200
+    assert report["agent"]["cost_usd"] > 0
+    # The judge's own calls are reported apart from the agent's.
+    assert report["judging"]["llm_calls"] == 1
+    assert report["judging"]["input_tokens"] == 100
+
+
+def test_cli_report_has_no_agent_block_when_answers_name_no_run(cli_eval, tmp_path):
+    output = tmp_path / "report.json"
+    code, _ = cli_eval(
+        FakeEndpoint(relevance(True)), "--metrics", "answer_relevance", "--output", str(output)
+    )
+    assert code == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["agent"] is None

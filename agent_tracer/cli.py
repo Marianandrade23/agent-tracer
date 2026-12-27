@@ -5,6 +5,7 @@ agent-tracer show 3f9a1c       # span tree, per-agent cost and scores for one ru
 agent-tracer eval cases.jsonl  # score RAG answers with an LLM judge
 agent-tracer label examples.jsonl --output mine.jsonl  # label examples by hand
 agent-tracer calibrate mine.jsonl                      # compare the judge with those labels
+agent-tracer gate report.json --baseline main.json     # fail if anything got worse
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import agent_tracer
+from agent_tracer.gate import agent_stats
 from agent_tracer.storage import TraceStore
 
 if TYPE_CHECKING:
@@ -197,7 +199,18 @@ def cmd_eval(args: argparse.Namespace) -> int:
         )
     print(f"Saved as run {report.trace_id[:12]}")
     if args.output:
-        Path(args.output).write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+        output = report.to_dict()
+        if run:
+            keys = ("duration_ms", "llm_calls", "input_tokens", "output_tokens", "cost_usd", "unpriced_calls")
+            output["judging"] = {key: run[key] for key in keys}
+        # What the agent itself cost, for `agent-tracer gate`. Only when answers name their run.
+        trace_ids = [case.trace_id for case in cases if case.trace_id]
+        output["agent"] = agent_stats(TraceStore(args.db), trace_ids) if trace_ids else None
+        if trace_ids and output["agent"] is None:
+            print(
+                f"None of the {len(trace_ids)} runs named in {args.cases} are in {args.db}.", file=sys.stderr
+            )
+        Path(args.output).write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
         print(f"Report written to {args.output}")
     # A judge that failed on some answers must not look like a clean evaluation.
     return 1 if report.errors else 0
@@ -368,6 +381,57 @@ def cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gate(args: argparse.Namespace) -> int:
+    from agent_tracer.gate import FAIL, Limits, compare, load_report, to_markdown
+
+    try:
+        limits = Limits(
+            max_score_drop=args.max_score_drop,
+            max_cost_increase=args.max_cost_increase / 100,
+            max_tokens_increase=args.max_tokens_increase / 100,
+            max_latency_increase=args.max_latency_increase / 100,
+        )
+        current = load_report(args.report)
+        baseline = None
+        if args.baseline and Path(args.baseline).exists():
+            baseline = load_report(args.baseline)
+        elif args.baseline and not args.allow_missing_baseline:
+            print(
+                f"No baseline at {args.baseline}. Pass --allow-missing-baseline for a first run.",
+                file=sys.stderr,
+            )
+            return 2
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    result = compare(current, baseline, limits)
+    rows = []
+    for check in result.checks:
+        mark = {"pass": "ok", "fail": "FAIL", "skip": "skip"}[check.status]
+        values = [_gate_value(check.baseline), _gate_value(check.current)]
+        rows.append([check.name, *values, check.limit, mark + (f"  {check.note}" if check.note else "")])
+    print(_table(["CHECK", "BASELINE", "NOW", "LIMIT", "RESULT"], rows, right={1, 2}))
+    for change in result.case_changes:
+        print("  " + change.replace("`", ""))
+    if args.markdown:
+        Path(args.markdown).write_text(to_markdown(result, current), encoding="utf-8")
+    if not result.has_baseline:
+        print("\nNo baseline: only judge errors were checked.")
+    if result.passed:
+        print("\nQuality gate passed.")
+        return 0
+    failed = ", ".join(check.name for check in result.checks if check.status == FAIL)
+    print(f"\nQuality gate failed: {failed}", file=sys.stderr)
+    return 1
+
+
+def _gate_value(value: float | None) -> str:
+    if value is None:
+        return "-"
+    return f"{value:,.6f}".rstrip("0").rstrip(".") if abs(value) < 1 else f"{value:,.2f}"
+
+
 def cmd_serve(db: str, host: str, port: int) -> int:
     try:
         import uvicorn
@@ -440,6 +504,27 @@ def main(argv: list[str] | None = None) -> int:
             action="store_true",
             help="for judge models that reject the temperature setting",
         )
+    gate = commands.add_parser("gate", help="fail if scores, cost or latency got worse than a baseline")
+    gate.add_argument("report", help="report from agent-tracer eval --output")
+    gate.add_argument("--baseline", help="an earlier report to compare with, e.g. from the main branch")
+    gate.add_argument(
+        "--allow-missing-baseline",
+        action="store_true",
+        help="if the baseline file doesn't exist, only check for judge errors",
+    )
+    gate.add_argument(
+        "--max-score-drop", type=float, default=0.05, help="per metric, on a 0-1 scale (default: 0.05)"
+    )
+    for what, default in (("cost", 10), ("tokens", 10), ("latency", 25)):
+        gate.add_argument(
+            f"--max-{what}-increase",
+            type=float,
+            default=default,
+            help=f"percent; {what} is per agent run"
+            + (" (p95)" if what == "latency" else "")
+            + f" (default: {default})",
+        )
+    gate.add_argument("--markdown", help="also write the result as a Markdown PR comment to this file")
     serve = commands.add_parser("serve", help="start the OTLP ingest + query API")
     serve.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept remote agents")
     serve.add_argument("--port", type=int, default=4318, help="default: 4318, the standard OTLP/HTTP port")
@@ -456,6 +541,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_label(args)
     if args.command == "calibrate":
         return cmd_calibrate(args)
+    if args.command == "gate":
+        return cmd_gate(args)
     if args.command == "serve":
         return cmd_serve(args.db, args.host, args.port)
     if args.command == "dashboard":
