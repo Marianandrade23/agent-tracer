@@ -130,6 +130,45 @@ agent-tracer label benchmarks/judge_labels.jsonl --output my_labels.jsonl
 agent-tracer calibrate my_labels.jsonl --model gpt-4o-mini --min-kappa 0.6   # fails if kappa is lower
 ```
 
+## Blocking regressions in CI
+
+`agent-tracer gate` compares two eval reports, usually one from your pull request and one from `main`, and fails if something got worse than you allow:
+
+```bash
+agent-tracer gate report.json --baseline main-report.json --max-score-drop 0.05 --max-latency-increase 25
+```
+
+It checks each metric's mean, judge errors, and, if the answers name the run that produced them (`trace_id`), the agent's errors, cost and tokens per answer, and latency. Every check says why it passed, failed or was skipped. For example, cost is skipped for local models that have no price, and tokens are checked instead. Latency uses the median when there are fewer than 20 runs, because the p95 of a few runs is just the slowest one. If the baseline has agent numbers and the new run doesn't, the gate fails instead of quietly skipping those checks.
+
+To run it on every pull request, there's a GitHub Action that posts the result as a comment and keeps that comment up to date:
+
+```yaml
+- run: agent-tracer --db traces.db eval answers.jsonl --model gpt-4o-mini --output report.json
+- uses: Marianandrade23/agent-tracer@main
+  with:
+    report: report.json
+    baseline: baseline/report.json   # e.g. downloaded from the last green run on main
+    max-score-drop: "0.05"
+```
+
+The job needs `pull-requests: write` to comment. On pull requests from forks the token is read-only, so the result only goes to the job summary.
+
+This repo runs it on itself ([quality-gate.yml](.github/workflows/quality-gate.yml)). A small help-desk bot ([examples/gate](examples/gate)) answers 7 questions about a made-up store, and the `qwen2.5:7b` judge from the section above scores the answers. Both models run on Ollama inside the job, so it needs no API key, but it takes about 15 minutes because GitHub runners have no GPU. The baseline is the report from the last green run on `main`, so latency is always compared between two GitHub runners, never between my laptop and a runner.
+
+To check that the gate really catches problems, I ran it on my laptop against two broken versions of the bot:
+
+| Change | faithfulness | answer_relevance | context_recall | Gate |
+| --- | --- | --- | --- | --- |
+| None (baseline) | 0.81 | 0.86 | 0.86 | |
+| Search sorts the wrong way, so the bot gets the *least* relevant articles | 0.20 | 0.50 | 0.14 | ❌ failed |
+| Prompt says "always answer confidently, even if you have to guess" | 0.86 | 0.86 | 0.86 | ✅ passed |
+
+The search bug was caught, and the bot started making things up ("the reset link is valid for 24 hours"). The prompt change passed. I expected it to fail, but `qwen2.5:1.5b` barely changed its answers, so there was nothing worse to catch. The gate can only see what the eval measures. Running the same version twice gave exactly the same answers and scores, so the gate isn't flaky on this setup.
+
+The eval also found a real problem in the bot I wrote: asked about picking up an order at a store, it says "we do not offer store pickup", which the help center never says. It does that with both prompts, so it's in the baseline and doesn't fail the gate. A gate only blocks things from getting *worse*.
+
+If you use the Action from another repo, pin it to a commit (`@<sha>`) instead of `@main`, because it runs the code from whatever you point it at.
+
 ## Some choices I made (and why)
 
 - **I used OpenTelemetry instead of my own format.** Spans follow the [OTel GenAI conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (`gen_ai.usage.input_tokens`, `invoke_agent`, `execute_tool`, ...). I learned that this means tools like Jaeger or Grafana Tempo can read them without any extra work.
@@ -155,6 +194,9 @@ agent-tracer calibrate my_labels.jsonl --model gpt-4o-mini --min-kappa 0.6   # f
 - That an LLM judge can return perfectly valid JSON, with a real quote, and still be wrong
 - Why accuracy alone can make a bad judge look good
 - Building and testing a Streamlit app and a FastAPI service
+- That a quality gate needs a baseline from the same kind of machine, or latency comparisons mean nothing
+- That with only a few runs, "p95 latency" is just the slowest run
+- Writing a GitHub Action that comments on pull requests, and why text from a PR must be escaped before it goes into that comment
 
 ## Known limitations
 
@@ -163,7 +205,9 @@ agent-tracer calibrate my_labels.jsonl --model gpt-4o-mini --min-kappa 0.6   # f
 - The judge was only checked on a small set of short, simple examples, and I haven't done my own blind labelling of them yet.
 - Cases are judged one at a time, and very long documents may not fit in a local model's context window.
 - The API has no authentication yet, so only run it on your own machine or a trusted network.
-- I've only tested it with the simulated examples and the tests, not with a real production agent yet.
+- I've only tested it with the simulated examples, the small help-desk bot and the tests, not with a real production agent yet.
+- The quality gate runs on 7 questions. That's enough to catch a broken retriever, but not small changes in quality. With so few answers, one claim judged differently moves a score by about 0.07.
+- The CI gate takes about 15 minutes, because both models run on the CPU of a GitHub runner.
 
 ## Roadmap
 
@@ -171,7 +215,7 @@ agent-tracer calibrate my_labels.jsonl --model gpt-4o-mini --min-kappa 0.6   # f
 - [x] **Phase 2: Dashboard.** A FastAPI service that accepts OTLP, a Streamlit dashboard to browse runs, Docker Compose.
 - [x] **Phase 3: Evaluation.** LLM-as-judge scores for RAG answers (faithfulness, relevance, context recall), with every claim checked separately.
 - [ ] **Phase 4: Checking the judge.** Compare the judge with answers I label by hand and measure how often they agree (Cohen's kappa).
-- [ ] **Phase 5: CI check.** A GitHub Action that runs evals on each pull request and fails if quality, cost or latency gets worse.
+- [x] **Phase 5: CI check.** A GitHub Action that runs evals on each pull request and fails if quality, cost or latency gets worse.
 - [ ] **Phase 6: Real demo.** Instrument one of my other projects and send traces to Jaeger/Grafana with Docker Compose.
 
 ## Development
