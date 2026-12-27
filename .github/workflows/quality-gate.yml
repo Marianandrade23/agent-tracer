@@ -1,0 +1,122 @@
+# Runs the example help-desk bot, scores its answers with the judge I calibrated in
+# Phase 4, and compares the result with the last green run on main. Both models run on
+# Ollama inside the job, so it needs no API key and costs nothing (it is slow, though:
+# about 15 minutes on a GitHub runner, which has no GPU).
+name: Quality gate
+
+on:
+  pull_request:
+    paths:
+      - "agent_tracer/**"
+      - "examples/gate/**"
+      - "action.yml"
+      - ".github/workflows/quality-gate.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  push:
+    branches: [main]
+    paths:
+      - "agent_tracer/**"
+      - "examples/gate/**"
+      - "action.yml"
+      - ".github/workflows/quality-gate.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+
+concurrency:
+  group: quality-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # download the baseline report from the last green main run
+      pull-requests: write # the PR comment
+    env:
+      OLLAMA_URL: http://localhost:11434/v1
+      BOT_MODEL: qwen2.5:1.5b
+      JUDGE_MODEL: qwen2.5:7b # Cohen's kappa 0.87 against hand labels (Phase 4)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install (exact versions from uv.lock)
+        run: uv sync --locked --extra eval
+
+      - name: Restore the models
+        uses: actions/cache@v6
+        with:
+          path: ~/.ollama/models
+          key: ollama-models-qwen2.5-1.5b-7b
+
+      - name: Start Ollama
+        run: |
+          mkdir -p ~/.ollama/models
+          docker run --detach --name ollama --publish 127.0.0.1:11434:11434 \
+            --volume "$HOME/.ollama/models:/root/.ollama/models" ollama/ollama:0.40.25
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:11434/api/version && break
+            sleep 1
+          done
+          docker exec ollama ollama pull "$BOT_MODEL"
+          docker exec ollama ollama pull "$JUDGE_MODEL"
+          # The container writes as root; the cache step needs to read the files back.
+          sudo chown -R "$(id -u):$(id -g)" ~/.ollama/models
+
+      - name: Answer the test questions
+        run: >-
+          uv run --locked python examples/gate/support_bot.py
+          --model "$BOT_MODEL" --base-url "$OLLAMA_URL" --db gate.db --output answers.jsonl
+
+      - name: Score the answers
+        # A judge error makes eval exit 1; the gate below reports it, so carry on.
+        run: >-
+          uv run --locked agent-tracer --db gate.db eval answers.jsonl
+          --model "$JUDGE_MODEL" --base-url "$OLLAMA_URL" --output report.json
+          || echo "Some answers got no score; the gate will fail on that."
+
+      - name: Get the baseline from the last green main run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow quality-gate.yml \
+            --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name quality-gate-report --dir baseline \
+              || echo "Run $run_id has no report; continuing without a baseline."
+          else
+            echo "No green run on main yet; continuing without a baseline."
+          fi
+
+      - name: Quality gate
+        uses: ./
+        with:
+          report: report.json
+          baseline: baseline/report.json
+          # Seven answers: one claim judged differently moves a mean by about 0.07.
+          max-score-drop: "0.10"
+          max-tokens-increase: "15"
+          # Shared runners differ in speed from run to run.
+          max-latency-increase: "50"
+
+      - name: Keep the report (the next PR's baseline, when this is main)
+        if: always() && hashFiles('report.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: quality-gate-report
+          path: |
+            report.json
+            answers.jsonl
+          retention-days: 90
