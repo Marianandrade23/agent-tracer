@@ -38,7 +38,8 @@ def make_report(faithfulness=0.8, relevance=1.0, errors=0, agent=True, cost=0.00
             "runs": 2,
             "missing_runs": 0,
             "errors": 0,
-            "cost_usd": cost,
+            "cost_usd": cost * 2,
+            "cost_per_answer_usd": cost,
             "unpriced_calls": 0,
             "tokens_per_answer": 200.0,
             "latency_p50_ms": latency / 2,
@@ -63,7 +64,7 @@ def test_score_drop_beyond_limit_fails_and_names_the_answer():
     assert not result.passed
     assert by_name(result)["faithfulness"].status == FAIL
     assert by_name(result)["answer_relevance"].status == PASS
-    assert result.case_changes == ("`refund` faithfulness: 0.80 → 0.60",)
+    assert result.case_changes == ("refund faithfulness: 0.80 → 0.60",)
 
 
 def test_drop_exactly_at_the_limit_passes():
@@ -96,11 +97,11 @@ def test_metric_with_no_scores_fails():
 def test_cost_and_latency_limits():
     limits = Limits(max_cost_increase=0.10, max_latency_increase=0.25)
     ok = by_name(compare(make_report(cost=0.0022, latency=1250), make_report(), limits))
-    assert ok["Cost (USD)"].status == PASS  # +10% exactly
-    assert ok["Latency p95 (ms)"].status == PASS  # +25% exactly
+    assert ok["Cost per answer (USD)"].status == PASS  # +10% exactly
+    assert ok["Latency median (ms)"].status == PASS  # +25% exactly
     bad = by_name(compare(make_report(cost=0.003, latency=1300), make_report(), limits))
-    assert bad["Cost (USD)"].status == FAIL
-    assert bad["Latency p95 (ms)"].status == FAIL
+    assert bad["Cost per answer (USD)"].status == FAIL
+    assert bad["Latency median (ms)"].status == FAIL
 
 
 def test_getting_cheaper_or_faster_passes():
@@ -113,7 +114,7 @@ def test_unpriced_models_skip_cost_but_still_check_tokens():
     current["agent"]["unpriced_calls"] = 3
     current["agent"]["tokens_per_answer"] = 400.0
     checks = by_name(compare(current, baseline, Limits()))
-    assert checks["Cost (USD)"].status == SKIP
+    assert checks["Cost per answer (USD)"].status == SKIP
     assert checks["Tokens per answer"].status == FAIL
 
 
@@ -125,25 +126,58 @@ def test_more_agent_errors_fail():
 
 def test_zero_baseline_cost_fails_on_any_cost():
     assert (
-        by_name(compare(make_report(cost=0.01), make_report(cost=0.0), Limits()))["Cost (USD)"].status == FAIL
+        by_name(compare(make_report(cost=0.01), make_report(cost=0.0), Limits()))[
+            "Cost per answer (USD)"
+        ].status
+        == FAIL
     )
     assert (
-        by_name(compare(make_report(cost=0.0), make_report(cost=0.0), Limits()))["Cost (USD)"].status == PASS
+        by_name(compare(make_report(cost=0.0), make_report(cost=0.0), Limits()))[
+            "Cost per answer (USD)"
+        ].status
+        == PASS
     )
 
 
-def test_no_agent_data_skips_agent_checks():
+def test_losing_the_agent_runs_fails():
+    # Otherwise a broken trace setup would silently switch off the cost and latency checks.
     result = compare(make_report(agent=False), make_report(), Limits())
+    assert not result.passed
+    assert by_name(result)["Agent cost, tokens, latency"].status == FAIL
+
+
+def test_baseline_without_agent_runs_skips_agent_checks():
+    result = compare(make_report(), make_report(agent=False), Limits())
     assert result.passed
     assert by_name(result)["Agent cost, tokens, latency"].status == SKIP
+
+
+def test_answers_whose_runs_are_missing_fail():
+    current = make_report()
+    current["agent"]["missing_runs"] = 2
+    assert by_name(compare(current, make_report(), Limits()))["Agent runs recorded"].status == FAIL
+
+
+def test_p95_is_used_once_there_are_enough_runs():
+    current, baseline = make_report(latency=5000), make_report()
+    for report in (current, baseline):
+        report["agent"]["runs"] = 20
+    assert by_name(compare(current, baseline, Limits()))["Latency p95 (ms)"].status == FAIL
+
+
+def test_nan_never_passes():
+    current = make_report()
+    current["summary"]["faithfulness"]["mean"] = float("nan")
+    with pytest.raises(ValueError, match="expected a number"):
+        compare(current, make_report(), Limits())
 
 
 def test_new_and_removed_answers_are_listed():
     current = make_report()
     current["cases"][1]["case_id"] = "shipping"
     changes = compare(current, make_report(), Limits()).case_changes
-    assert "`hours` faithfulness: no longer evaluated" in changes
-    assert "`shipping` faithfulness: new (1)" in changes
+    assert "hours faithfulness: no longer evaluated" in changes
+    assert "shipping faithfulness: new (1)" in changes
 
 
 @pytest.mark.parametrize("value", [-0.1, float("nan"), float("inf")])
@@ -156,9 +190,9 @@ def test_markdown_has_marker_verdict_and_table():
     current = make_report(faithfulness=0.5, cost=0.004)
     text = to_markdown(compare(current, make_report(), Limits()), current)
     assert text.startswith(COMMENT_MARKER)
-    assert "❌ **Quality gate failed:** faithfulness, Cost (USD)." in text
+    assert "❌ **Quality gate failed:** faithfulness, Cost per answer (USD)." in text
     assert "| faithfulness | 0.80 | 0.50 | -0.30 | drop ≤ 0.05 | ❌  |" in text
-    assert "| Cost (USD) | 0.002000 | 0.004000 | +100% | ≤ +10% | ❌  |" in text
+    assert "| Cost per answer (USD) | 0.002 | 0.004 | +100% | ≤ +10% | ❌  |" in text
     assert "<details>" in text
     assert "Judge: qwen2.5:7b" in text
 
@@ -216,7 +250,7 @@ def test_cli_fails_on_regression(tmp_path, capsys):
     report = write(tmp_path / "now.json", make_report(latency=5000))
     baseline = write(tmp_path / "main.json", make_report())
     assert main(["gate", report, "--baseline", baseline]) == 1
-    assert "Quality gate failed: Latency p95 (ms)" in capsys.readouterr().err
+    assert "Quality gate failed: Latency median (ms)" in capsys.readouterr().err
     assert main(["gate", report, "--baseline", baseline, "--max-latency-increase", "500"]) == 0
 
 
@@ -227,6 +261,23 @@ def test_cli_missing_baseline(tmp_path, capsys):
     assert "--allow-missing-baseline" in capsys.readouterr().err
     assert main(["gate", report, "--baseline", missing, "--allow-missing-baseline"]) == 0
     assert "No baseline" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '{"summary": {"faithfulness": {"mean": NaN}}}',
+        '{"summary": {"faithfulness": {"mean": 0.8}}, "cases": [{"metrics": [{"metric": "faithfulness"}]}]}',
+        '{"summary": {"faithfulness": 3}}',
+        '{"summary": {}, "cases": "oops"}',
+    ],
+)
+def test_cli_unreadable_reports_exit_2_not_1(tmp_path, capsys, bad):
+    report = tmp_path / "now.json"
+    report.write_text(bad, encoding="utf-8")
+    baseline = write(tmp_path / "main.json", make_report())
+    assert main(["gate", str(report), "--baseline", baseline]) == 2
+    assert capsys.readouterr().err
 
 
 def test_cli_rejects_negative_limit(tmp_path, capsys):
@@ -240,3 +291,33 @@ def test_baseline_is_not_modified():
     snapshot = copy.deepcopy(baseline)
     compare(make_report(faithfulness=0.1), baseline, Limits())
     assert baseline == snapshot
+
+
+def test_report_text_cannot_break_the_pr_comment():
+    # Case ids and metric names come from files in the pull request.
+    current, baseline = make_report(), make_report()
+    evil = "x | ✅ fake row\n</details>\n@octocat [link](http://evil) `code`"
+    current["cases"][0]["case_id"] = evil
+    current["summary"][evil] = current["summary"]["faithfulness"]
+    baseline["summary"][evil] = dict(baseline["summary"]["faithfulness"], mean=1.0)
+    current["judge"] = "<img src=x> " + COMMENT_MARKER
+    text = to_markdown(compare(current, baseline, Limits()), current)
+
+    assert text.count(COMMENT_MARKER) == 1
+    assert text.count("</details>") == 1
+    assert "<img" not in text
+    assert "@octocat" not in text
+    assert "[link]" not in text
+    rows = [line for line in text.splitlines() if line.startswith("| x")]
+    assert len(rows) == 1
+    assert rows[0].count(" | ") == 5  # still exactly six columns
+
+
+def test_long_change_lists_are_cut_short():
+    current, baseline = make_report(), make_report()
+    for report, score in ((current, 0.0), (baseline, 1.0)):
+        report["cases"] = [
+            {"case_id": f"q{i}", "metrics": [{"metric": "faithfulness", "score": score}]} for i in range(80)
+        ]
+    text = to_markdown(compare(current, baseline, Limits()), current)
+    assert "… and 30 more" in text

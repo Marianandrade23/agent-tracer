@@ -405,7 +405,13 @@ def cmd_gate(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 2
 
-    result = compare(current, baseline, limits)
+    try:
+        result = compare(current, baseline, limits)
+        markdown = to_markdown(result, current) if args.markdown else ""
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        # Exit 2, not 1: a report the gate can't read is not the same as a regression.
+        print(f"Can't compare these reports: {exc!r}", file=sys.stderr)
+        return 2
     rows = []
     for check in result.checks:
         mark = {"pass": "ok", "fail": "FAIL", "skip": "skip"}[check.status]
@@ -422,7 +428,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
     for change in result.case_changes:
         print("  " + change.replace("`", ""))
     if args.markdown:
-        Path(args.markdown).write_text(to_markdown(result, current), encoding="utf-8")
+        try:
+            Path(args.markdown).write_text(markdown, encoding="utf-8")
+        except OSError as exc:
+            print(f"Can't write {args.markdown}: {exc}", file=sys.stderr)
+            return 2
     if not result.has_baseline:
         print("\nNo baseline: only judge errors were checked.")
     if result.passed:
@@ -436,7 +446,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
 def _gate_value(value: float | None) -> str:
     if value is None:
         return "-"
-    return f"{value:,.6f}".rstrip("0").rstrip(".") if abs(value) < 1 else f"{value:,.2f}"
+    return f"{value:.4g}" if abs(value) < 1 else f"{value:,.2f}"
 
 
 def cmd_serve(db: str, host: str, port: int) -> int:

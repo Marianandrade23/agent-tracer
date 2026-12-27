@@ -113,18 +113,21 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
     cases, failed = [], 0
     try:
         for item in questions:
+            question_id = item["id"]
             contexts: list[str] = []
+            run = None
             try:
-                with agent_tracer.run(f"answer {item['id']}") as run, agent_tracer.agent("support-bot"):
+                with agent_tracer.run(f"answer {question_id}") as run, agent_tracer.agent("support-bot"):
                     contexts = search(articles, item["question"])
                     answer = ask(client, args, item["question"], contexts)
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
                 # The run is recorded with the error, and the gate counts agent errors.
                 failed += 1
-                print(f"{item['id']}: failed: {exc}", file=sys.stderr)
+                print(f"{question_id}: failed: {exc}", file=sys.stderr)
                 answer = "Sorry, something went wrong. Please contact support."
-            print(f"{item['id']}: {answer}")
-            cases.append({**item, "answer": answer, "contexts": contexts, "trace_id": run.trace_id})
+            print(f"{question_id}: {answer}")
+            trace_id = run.trace_id if run else None
+            cases.append({**item, "answer": answer, "contexts": contexts, "trace_id": trace_id})
     finally:
         agent_tracer.shutdown()
 
